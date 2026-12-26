@@ -8,6 +8,7 @@ import shutil
 import struct
 import subprocess
 from tempfile import TemporaryDirectory
+from urllib.error import HTTPError, URLError
 from urllib.request import urlopen
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
@@ -19,17 +20,41 @@ GSON = ("https://repo.maven.apache.org/maven2/com/google/code/gson/gson/2.2.4/gs
         "c0328cd07ca9e363a5acd00c1cf4afe8cf554bd6d373834981ba05cebec687fb")
 
 
+def download(pin):
+    """Retry temporary errors at trusted mirrors. Reject a checksum mismatch immediately."""
+    url, expected = pin
+    candidates = [url]
+    central = "https://repo.maven.apache.org/maven2/"
+    if url.startswith(central + "com/google/code/gson/gson/"):
+        suffix = url.removeprefix(central)
+        candidates = ["https://libraries.minecraft.net/" + suffix, url,
+                      "https://maven-central.storage-download.googleapis.com/maven2/" + suffix]
+    last = None
+    for candidate in candidates:
+        try:
+            with urlopen(candidate, timeout=40) as response:
+                data = response.read(8 * 1024 * 1024 + 1)
+        except HTTPError as exc:
+            if exc.code not in (408, 429, 500, 502, 503, 504):
+                raise
+            last = exc
+            continue
+        except (URLError, TimeoutError) as exc:
+            last = exc
+            continue
+        if hashlib.sha256(data).hexdigest() != expected:
+            raise ValueError("Official dependency checksum mismatch: " + url.rsplit("/", 1)[-1])
+        return data
+    raise OSError("No verified dependency source responded") from last
+
+
 def dependency(override, pin, cache, marker):
     url, expected = pin
     path = override.resolve() if override else cache / url.rsplit("/", 1)[-1]
     if not override:
         if not path.exists():
             cache.mkdir(parents=True, exist_ok=True)
-            with urlopen(url, timeout=40) as response:
-                data = response.read(8 * 1024 * 1024 + 1)
-            if hashlib.sha256(data).hexdigest() != expected:
-                raise ValueError("Official dependency checksum mismatch: " + path.name)
-            path.write_bytes(data)
+            path.write_bytes(download(pin))
         if hashlib.sha256(path.read_bytes()).hexdigest() != expected:
             raise ValueError("Cached dependency checksum mismatch: " + path.name)
     with ZipFile(path) as jar:

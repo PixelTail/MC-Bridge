@@ -77,7 +77,9 @@ jobs:
               print("matrix=" + json.dumps({"include":pairs},separators=(",",":")), file=out)
           PY
       - name: Test mapping resolution
-        run: python -m unittest discover -s multi/mappings -p 'test_*.py'
+        run: |
+          python -m unittest discover -s multi/mappings -p 'test_*.py'
+          python -m unittest discover -s tests/common -p 'test_*.py'
       - name: Check loader events and detect changed ownership
         run: |
           out="$(mktemp -d)"
@@ -88,7 +90,13 @@ jobs:
           java -ea -cp "$out" cn.pixeltail.whitelist.multi.ReloadCheck "$out"
       - name: Exercise the protocol across two fresh JVMs
         run: |
-          curl --fail --retry 3 --silent --show-error --proto '=https' -o "$RUNNER_TEMP/gson.jar" https://repo.maven.apache.org/maven2/com/google/code/gson/gson/2.10.1/gson-2.10.1.jar
+          python - <<'PY'
+          from multi.loaders.bukkit.build import download
+          import os, pathlib
+          gson = ("https://repo.maven.apache.org/maven2/com/google/code/gson/gson/2.10.1/gson-2.10.1.jar",
+                  "4241c14a7727c34feea6507ec801318a3d4a90f070e4525681079fb94ee4c593")
+          (pathlib.Path(os.environ["RUNNER_TEMP"]) / "gson.jar").write_bytes(download(gson))
+          PY
           echo "4241c14a7727c34feea6507ec801318a3d4a90f070e4525681079fb94ee4c593  $RUNNER_TEMP/gson.jar" | sha256sum --check
           python tests/common/protocol_test.py --gson "$RUNNER_TEMP/gson.jar"
 
