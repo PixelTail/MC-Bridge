@@ -1,0 +1,30 @@
+{
+  "schema": 1,
+  "release": "0.5.0",
+  "protocol": 2,
+  "description": "Dedicated server build targets. Verification is recorded separately.",
+  "minecraft_lanes": [
+    {"mc":"26.4.1","java":25,"loaders":["fabric","neoforge"],"stage":"primary"},
+    {"mc":"26.3","java":25,"loaders":["fabric","neoforge"],"stage":"primary"},
+    {"mc":"26.2","java":25,"loaders":["fabric","neoforge"],"stage":"primary"},
+    {"mc":"26.1.2","java":25,"loaders":["fabric","neoforge"],"stage":"primary"},
+    {"mc":"1.21.11","java":21,"loaders":["fabric","neoforge"],"stage":"primary"},
+    {"mc":"1.21.1","java":21,"loaders":["fabric","neoforge"],"stage":"primary"},
+    {"mc":"1.20.6","java":21,"loaders":["fabric","forge"],"stage":"primary"},
+    {"mc":"1.20.1","java":17,"loaders":["fabric","forge"],"stage":"primary"},
+    {"mc":"1.19.4","java":17,"loaders":["fabric","forge"],"stage":"primary"},
+    {"mc":"1.19.2","java":17,"loaders":["fabric","forge"],"stage":"primary"},
+    {"mc":"1.18.2","java":17,"loaders":["fabric","forge"],"stage":"primary"},
+    {"mc":"1.17.1","java":16,"loaders":["fabric","forge"],"stage":"primary"},
+    {"mc":"1.16.5","java":8,"loaders":["fabric","forge"],"stage":"legacy"},
+    {"mc":"1.15.2","java":8,"loaders":["fabric","forge"],"stage":"legacy"},
+    {"mc":"1.14.4","java":8,"loaders":["fabric","forge"],"stage":"legacy"},
+    {"mc":"1.13.2","java":8,"loaders":["forge"],"stage":"legacy"},
+    {"mc":"1.12.2","java":8,"loaders":["forge"],"stage":"legacy"}
+  ],
+  "plugin_servers": {
+    "platforms": ["paper","purpur","spigot","folia"],
+    "additional_legacy": ["1.11.2","1.10.2","1.9.4","1.8.8","1.7.10"],
+    "optimized": {"paper": ["26.1.2"]}
+  }
+}

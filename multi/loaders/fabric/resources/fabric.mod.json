@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "id": "pixeltail_whitelist",
+  "version": "${version}",
+  "name": "PixelTail MC Bridge",
+  "environment": "server",
+  "entrypoints": {
+    "server": ["cn.pixeltail.whitelist.multi.fabric.FabricEntrypoint"]
+  },
+  "depends": {
+    "minecraft": "=${mc}",
+    "fabricloader": ">=${loader}",
+    "fabric-lifecycle-events-v1": "*",
+    "fabric-networking-api-v1": "*"
+  }
+}

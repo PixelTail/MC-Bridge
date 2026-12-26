@@ -1,0 +1,161 @@
+name: Build and test
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'common/**'
+      - 'multi/**'
+      - 'tests/**'
+      - 'targets.yaml'
+      - '.github/workflows/build.yml'
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      scope:
+        description: Server mod targets
+        type: choice
+        options: [all, primary, legacy, smoke]
+        default: all
+      minecraft:
+        description: One exact game version from targets.yaml, or empty for all selected versions
+        type: string
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bridge-${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: true
+
+env:
+  PYTHONDONTWRITEBYTECODE: '1'
+  PYTHONUTF8: '1'
+
+jobs:
+  verify:
+    name: Shared protocol and matrix
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Select exact loader and game pairs
+        id: plan
+        env:
+          SCOPE: ${{ github.event_name == 'pull_request' && 'smoke' || inputs.scope || 'all' }}
+          MC: ${{ inputs.minecraft }}
+        run: |
+          python - <<'PY'
+          import json, os, subprocess, sys
+          matrix = json.loads(subprocess.check_output([sys.executable, "multi/build.py", "--matrix"]))
+          pairs = matrix["include"]
+          assert len(set((p["mc"], p["loader"]) for p in pairs)) == len(pairs) == 32
+          scope, target = os.environ["SCOPE"], os.environ["MC"]
+          if scope == "smoke":
+              pairs = [p for p in pairs if (p["mc"], p["loader"]) in {
+                  ("1.21.1","fabric"), ("1.20.1","forge"), ("26.1.2","neoforge")}]
+          elif scope != "all":
+              assert scope in ("primary", "legacy")
+              pairs = [p for p in pairs if (p["java"] == 8) == (scope == "legacy")]
+          if target:
+              pairs = [p for p in pairs if p["mc"] == target]
+          if not pairs:
+              raise SystemExit("No configured targets match this selection")
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              print("matrix=" + json.dumps({"include":pairs},separators=(",",":")), file=out)
+          PY
+      - name: Test mapping resolution
+        run: python -m unittest discover -s multi/mappings -p 'test_*.py'
+      - name: Exercise the protocol across two fresh JVMs
+        run: |
+          curl --fail --retry 3 --silent --show-error --proto '=https' -o "$RUNNER_TEMP/gson.jar" https://repo.maven.apache.org/maven2/com/google/code/gson/gson/2.10.1/gson-2.10.1.jar
+          echo "4241c14a7727c34feea6507ec801318a3d4a90f070e4525681079fb94ee4c593  $RUNNER_TEMP/gson.jar" | sha256sum --check
+          python tests/common/protocol_test.py --gson "$RUNNER_TEMP/gson.jar"
+
+  bukkit:
+    name: Bukkit plugin and legacy packaging
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Build both server plugins and run synthetic tests
+        run: |
+          python multi/loaders/bukkit/build.py --test
+          python multi/loaders/bukkit/build.py --legacy-1-7-10
+          cd multi/loaders/bukkit/build
+          sha256sum *.jar | tee SHA256SUMS.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: bukkit
+          path: |
+            multi/loaders/bukkit/build/*.jar
+            multi/loaders/bukkit/build/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 1
+
+  mod:
+    name: ${{ matrix.loader }} / ${{ matrix.mc }}
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      max-parallel: 5
+      matrix: ${{ fromJSON(needs.verify.outputs.matrix) }}
+    env:
+      LOADER: ${{ matrix.loader }}
+      MC: ${{ matrix.mc }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880
+        with:
+          distribution: temurin
+          java-version: "${{ matrix.java == 25 && '25' || '21' }}"
+      - name: Prepare verified server inputs
+        run: |
+          if [ "$LOADER" = fabric ]; then
+            python multi/prepare_fabric.py --cache "$RUNNER_TEMP/game" --mc "$MC"
+          else
+            python multi/prepare_forge.py --cache "$RUNNER_TEMP/game" --mc "$MC" --workers 2
+          fi
+      - name: Compile exact target and check archive isolation
+        run: |
+          python multi/build.py --regenerate --cache "$RUNNER_TEMP/game" --loader "$LOADER" --mc "$MC" --java-home "$JAVA_HOME"
+          cd build
+          sha256sum *.jar | tee SHA256SUMS.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ${{ matrix.loader }}-${{ matrix.mc }}
+          path: |
+            build/*.jar
+            build/*.json
+            build/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 1
