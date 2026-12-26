@@ -4,6 +4,7 @@ import cn.pixeltail.whitelist.ManagedStore;
 import java.io.File;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
+import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -27,9 +28,13 @@ public final class HostListChecks {
     public static void main(String[] args) throws Exception {
         File archive = new File(args[0]);
         String nativeType = null;
+        String craftType = null;
         try (JarFile jar = new JarFile(archive)) {
             for (JarEntry entry : Collections.list(jar.entries())) {
                 String path = entry.getName();
+                if (path.startsWith("org/bukkit/craftbukkit/") && path.endsWith("/CraftServer.class")) {
+                    craftType = path.substring(0, path.length()-6).replace('/', '.');
+                }
                 if (!path.startsWith("net/minecraft/server/") ||
                         !(path.endsWith("/WhiteList.class") || path.endsWith("/UserWhiteList.class"))) continue;
                 if (nativeType != null) throw new IllegalStateException("Ambiguous server classes");
@@ -51,22 +56,35 @@ public final class HostListChecks {
         }
         Class<?> type = Class.forName(nativeType, false, loader);
         Class<?> item = Class.forName(nativeType + "Entry", false, loader);
+        boolean r7 = "org.bukkit.craftbukkit.v1_21_R7.CraftServer".equals(craftType);
+        int[] notifications = new int[2];
         Object list = null;
         for (Constructor<?> constructor : type.getConstructors()) {
             Class<?>[] params = constructor.getParameterTypes();
             if (params.length == 1 && params[0] == File.class) list = constructor.newInstance(file.toFile());
             if (params.length == 2 && params[0] == File.class && params[1].getSimpleName().equals("NotificationService")) {
-                list = constructor.newInstance(file.toFile(), null);
+                // Spigot's native list calls the public observer *after* its
+                // own real save. Count only the expected add/remove notices.
+                Object observer = r7 ? Proxy.newProxyInstance(loader, new Class<?>[]{params[1]}, (proxy, method, values) -> {
+                    if (values == null || values.length != 1 || !values[0].getClass().getName().equals("net.minecraft.server.players.NameAndId")) {
+                        throw new AssertionError("Unexpected notification");
+                    }
+                    if (method.getName().equals("a")) notifications[0]++;
+                    else if (method.getName().equals("b")) notifications[1]++;
+                    else throw new AssertionError("Unknown notification");
+                    return null;
+                }) : null;
+                list = constructor.newInstance(file.toFile(), observer);
             }
         }
         if (list == null) throw new IllegalStateException("Missing native whitelist constructor");
         HostListChecks owner = new HostListChecks(list);
-        NativeList nativeList = new NativeList(owner, HostListChecks.class.getMethod("current"), list, item);
+        NativeList nativeList = new NativeList(owner, HostListChecks.class.getMethod("current"), list, item, craftType);
         if (!nativeList.verified().isEmpty()) throw new AssertionError("new list already populated");
         Files.write(file, ("[{\"name\":\"TemplateFox\",\"uuid\":\"" + expected + "\"}]").getBytes(StandardCharsets.UTF_8));
         Method load;
         try { load = type.getMethod("load"); }
-        catch (NoSuchMethodException obfuscated) { load = type.getMethod("f"); }
+        catch (NoSuchMethodException obfuscated) { load = type.getMethod(r7 ? "g" : "f"); }
         load.invoke(list);
         Map<UUID, NativeList.Entry> rows = nativeList.verified();
         Object profile = nativeList.profile(expected, "TemplateFox");
@@ -100,7 +118,12 @@ public final class HostListChecks {
             nativeList.replace(second, null, entry);
             if (nativeList.verified().size() != 2) throw new AssertionError("native add");
             nativeList.replace(second, entry, null);
-            if (nativeList.verified().size() != 1) throw new AssertionError("native remove");
+            if (nativeList.verified().size() != 1 || nativeList.current(profile) != tracked.get(expected)) {
+                throw new AssertionError("native remove must preserve the other exact entry");
+            }
+        }
+        if (r7 && (notifications[0] != 1 || notifications[1] != 1)) {
+            throw new AssertionError("R7 typed native add/remove were not both confirmed");
         }
         System.out.println("NATIVE_API_OK " + nativeType + " name+UUID reload=true ownership=true mutations=" + mutate);
     }

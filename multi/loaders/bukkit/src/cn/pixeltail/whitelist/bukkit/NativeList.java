@@ -67,10 +67,15 @@ final class NativeList {
         Object list = getter.invoke(players);
         Class<?> type = getter.getReturnType();
         Class<?> item = Class.forName(type.getName() + "Entry", false, type.getClassLoader());
-        return new NativeList(players, getter, list, item);
+        return new NativeList(players, getter, list, item, craft.getClass().getName());
     }
 
     NativeList(Object players, Method getter, Object list, Class<?> item) throws ReflectiveOperationException, IOException {
+        this(players, getter, list, item, null);
+    }
+
+    NativeList(Object players, Method getter, Object list, Class<?> item, String craftType)
+            throws ReflectiveOperationException, IOException {
         this.players = players;
         this.list = list;
         this.getList = getter;
@@ -88,15 +93,38 @@ final class NativeList {
         if (profile == null) throw new NoSuchMethodException("Missing known profile");
         profileConstructor = profile.getConstructor(UUID.class, String.class);
         entryConstructor = item.getConstructor(profile);
-        id = method(profile, new String[]{"getId", "id"});
-        name = method(profile, new String[]{"getName", "name"});
+        boolean r7 = "org.bukkit.craftbukkit.v1_21_R7.CraftServer".equals(craftType);
+        id = r7 ? exact(profile, "a", UUID.class) : method(profile, new String[]{"getId", "id"});
+        name = r7 ? exact(profile, "b", String.class) : method(profile, new String[]{"getName", "name"});
         // JsonList#getEntries on older CraftBukkit versions returns name strings,
         // whereas getValues() yields the native objects required for ownership.
         // Spigot's 1.18+ obfuscated layout is recognized as a single contract.
         boolean legacy = type.getSimpleName().equals("WhiteList") &&
                 type.getSuperclass().getSimpleName().equals("JsonList");
         boolean obfuscated = legacy && absent(type, "get", Object.class);
-        if (obfuscated) {
+        if (r7) {
+            // Spigot 1.21.11 R0.2 uses the NameAndId-era JsonList layout.
+            // a(NameAndId) only checks membership. Never resolve a mutation
+            // by trial, or use the collection-clearing no-argument a().
+            Class<?> base = type.getSuperclass();
+            Class<?> entryBase = item.getSuperclass();
+            if (!obfuscated || !type.getName().equals("net.minecraft.server.players.WhiteList") ||
+                    !base.getName().equals("net.minecraft.server.players.JsonList") ||
+                    !item.getName().equals("net.minecraft.server.players.WhiteListEntry") ||
+                    !entryBase.getName().equals("net.minecraft.server.players.JsonListEntry") ||
+                    !profile.getName().equals("net.minecraft.server.players.NameAndId")) {
+                throw new NoSuchMethodException("Unverified Spigot whitelist layout");
+            }
+            getUser = exact(entryBase, "h", Object.class);
+            getEntries = exact(base, "e", Collection.class);
+            get = exact(base, "c", entryBase, Object.class);
+            add = exact(type, "a", boolean.class, item);
+            remove = exact(type, "b", boolean.class, profile);
+            save = exact(base, "f", void.class);
+            exact(type, "a", boolean.class, profile);
+            exact(base, "d", boolean.class);
+            exact(base, "g", void.class);
+        } else if (obfuscated) {
             getUser = method(item, new String[]{"g"});
             getEntries = method(type, new String[]{"d"});
             get = method(type, new String[]{"b"}, Object.class);
@@ -113,7 +141,8 @@ final class NativeList {
             remove = overload(type, new String[]{"remove", "removeEntry"}, profile, Object.class);
             save = method(type, new String[]{"save", "writeChanges", "saveList"});
         }
-        Method getFile = method(type, legacy ? new String[]{"getFile","b","c"} : new String[]{"getFile"});
+        Method getFile = r7 ? exact(type.getSuperclass(), "c", File.class) :
+                method(type, legacy ? new String[]{"getFile","b","c"} : new String[]{"getFile"});
         if (!Collection.class.isAssignableFrom(getEntries.getReturnType()) || getFile.getReturnType() != File.class
                 || id.getReturnType() != UUID.class || name.getReturnType() != String.class
                 || !get.getReturnType().isAssignableFrom(item) || !getUser.getReturnType().isAssignableFrom(profile)
@@ -122,6 +151,16 @@ final class NativeList {
         }
         file = ((File) getFile.invoke(list)).toPath().toAbsolutePath().normalize();
         if (!"whitelist.json".equalsIgnoreCase(file.getFileName().toString())) throw new IOException("Unexpected list");
+    }
+
+    private static Method exact(Class<?> owner, String name, Class<?> result, Class<?>... parameters)
+            throws NoSuchMethodException {
+        Method method = owner.getMethod(name, parameters);
+        if (method.getDeclaringClass() != owner || method.getReturnType() != result ||
+                Modifier.isStatic(method.getModifiers()) || method.isSynthetic() || method.isBridge()) {
+            throw new NoSuchMethodException("Unexpected native method signature");
+        }
+        return method;
     }
 
     private static boolean absent(Class<?> type, String name, Class<?> argument) {
