@@ -14,7 +14,7 @@ final class BukkitThreads implements Executor {
     private final Plugin plugin;
     final boolean folia;
     private final Object global;
-    private final Method run, repeat, cancel, scheduler, playerRun;
+    private final Method run, repeat, cancel, scheduler, playerRun, globalThread;
 
     BukkitThreads(Plugin plugin) throws ReflectiveOperationException {
         this.plugin = plugin;
@@ -36,10 +36,18 @@ final class BukkitThreads implements Executor {
             cancel = g.getMethod("cancelTasks", Plugin.class);
             scheduler = Entity.class.getMethod("getScheduler");
             playerRun = e.getMethod("execute", Plugin.class, Runnable.class, Runnable.class, long.class);
+            Class<?> regionalServer = Class.forName("io.papermc.paper.threadedregions.RegionizedServer", false, loader);
+            globalThread = Roster.optional(regionalServer, "isGlobalTickThread");
         } else {
             global = null;
-            run = repeat = cancel = scheduler = playerRun = null;
+            run = repeat = cancel = scheduler = playerRun = globalThread = null;
         }
+    }
+
+    boolean ownsGlobalState() {
+        if (!folia) return plugin.getServer().isPrimaryThread();
+        try { return globalThread != null && Boolean.TRUE.equals(globalThread.invoke(null)); }
+        catch (ReflectiveOperationException | RuntimeException unavailable) { return false; }
     }
 
     @Override public void execute(Runnable job) {

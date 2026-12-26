@@ -37,6 +37,7 @@ public final class BridgeEventsTest {
         bridge.command(new Input("list"));
         bridge.command(new Input("say run whitelist remove Sample"));
         bridge.command(new Input("whitelist list"));
+        bridge.command(new Input("whitelist reload"));
         bridge.command(new Input("whitelist remove"));
         bridge.command(new Input("/minecraft:whitelist add Sample"));
         bridge.command(new Input("execute as @a run whitelist remove Sample"));
@@ -52,7 +53,7 @@ public final class BridgeEventsTest {
         bridge.started(server);
         bridge.shuttingDown();
         bridge.stopped();
-        List<String> expected = Arrays.asList("started", "tick", "join", "whitelist_edit",
+        List<String> expected = Arrays.asList("started", "tick", "join", "whitelist_reload", "whitelist_edit",
                 "whitelist_edit", "leave", "stopping", "stopped", "started", "shutting_down", "stopped");
         if (!expected.equals(events)) throw new AssertionError(events);
     }

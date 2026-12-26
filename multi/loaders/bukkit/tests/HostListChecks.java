@@ -1,5 +1,6 @@
 package cn.pixeltail.whitelist.bukkit;
 
+import cn.pixeltail.whitelist.ManagedStore;
 import java.io.File;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
@@ -8,6 +9,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
 import java.util.jar.JarEntry;
@@ -39,6 +41,14 @@ public final class HostListChecks {
         Path file = work.resolve("whitelist.json");
         UUID expected = UUID.fromString("00000000-0000-0000-0000-000000001254");
         ClassLoader loader = HostListChecks.class.getClassLoader();
+        if (nativeType.equals("net.minecraft.server.v1_13_R2.WhiteList")) {
+            Class<?> host = Class.forName("net.minecraft.server.v1_13_R2.DedicatedServer", false, loader);
+            Method getter = host.getMethod("aQ");
+            if (!ServerSwitch.isLegacyEnforcement("1.13.2", host.getName()) || getter.getReturnType() != boolean.class ||
+                    !getter.getDeclaringClass().getName().equals("net.minecraft.server.v1_13_R2.MinecraftServer")) {
+                throw new AssertionError("unsupported 1.13.2 enforcement getter");
+            }
+        }
         Class<?> type = Class.forName(nativeType, false, loader);
         Class<?> item = Class.forName(nativeType + "Entry", false, loader);
         Object list = null;
@@ -63,8 +73,20 @@ public final class HostListChecks {
         Object original = nativeList.current(profile);
         if (rows.size() != 1 || original == null || original != rows.get(expected).nativeEntry ||
                 !"TemplateFox".equals(rows.get(expected).name)) throw new AssertionError("identity mismatch");
+        ManagedStore ledger = new ManagedStore(work.resolve("managed.json"));
+        ledger.loadAndMigrate(file);
+        ledger.claim(expected, "test_ownership_reload");
+        Map<UUID,Object> tracked = new HashMap<>();
+        tracked.put(expected, original);
+        // Inject only the observed command signal. The objects, reload, file,
+        // and post-reload equality checks use the host's real implementation.
+        ReloadProof proof = ReloadProof.begin(nativeList,ledger,tracked,0,() -> true);
         load.invoke(list);
         if (nativeList.current(profile) == original) throw new AssertionError("reload must invalidate old reference");
+        if (!proof.rebind(nativeList, ledger, tracked, 0) || tracked.get(expected) != nativeList.current(profile)
+                || !"test_ownership_reload".equals(ledger.verifiedOwner(expected))) {
+            throw new AssertionError("valid reload cannot discard ownership");
+        }
         if (nativeList.create(profile).getClass() != item) throw new AssertionError("profile constructor");
         // A real Paper event dispatcher requires an actual server. Never fake it
         // or bypass an overridden native mutation for this class-only check.
@@ -80,6 +102,6 @@ public final class HostListChecks {
             nativeList.replace(second, entry, null);
             if (nativeList.verified().size() != 1) throw new AssertionError("native remove");
         }
-        System.out.println("NATIVE_API_OK " + nativeType + " name+UUID reload=true mutations=" + mutate);
+        System.out.println("NATIVE_API_OK " + nativeType + " name+UUID reload=true ownership=true mutations=" + mutate);
     }
 }

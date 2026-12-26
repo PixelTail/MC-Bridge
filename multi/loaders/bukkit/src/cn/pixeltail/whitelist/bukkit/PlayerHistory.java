@@ -20,8 +20,8 @@ import java.util.zip.GZIPInputStream;
 final class PlayerHistory implements BiConsumer<UUID,JsonObject> {
     private static final int MAX_FILE = 2 * 1024 * 1024;
     private static final int MAX_NBT = 8 * 1024 * 1024;
-    private final Path level;
-    PlayerHistory(Path level) { this.level = level; }
+    private final WorldFiles files;
+    PlayerHistory(WorldFiles files) { this.files = files; }
 
     private static byte[] read(Path path) throws IOException {
         if (!Files.isDirectory(path.getParent(), LinkOption.NOFOLLOW_LINKS)
@@ -38,7 +38,7 @@ final class PlayerHistory implements BiConsumer<UUID,JsonObject> {
 
     @Override public void accept(UUID id, JsonObject row) {
         if (!row.has("play_ticks") || row.get("play_ticks").isJsonNull()) try {
-            byte[] bytes = read(level.resolve("stats").resolve(id + ".json"));
+            byte[] bytes = read(files.stats.resolve(id + ".json"));
             JsonObject stats = new JsonParser().parse(new String(bytes, StandardCharsets.UTF_8)).getAsJsonObject();
             JsonElement ticks = stats.get("stat.playOneMinute");
             if (stats.has("stats")) {
@@ -50,7 +50,7 @@ final class PlayerHistory implements BiConsumer<UUID,JsonObject> {
         } catch (IOException | RuntimeException ignored) { /* optional pre-1.17 counter */ }
 
         try {
-            byte[] source = read(level.resolve("playerdata").resolve(id + ".dat"));
+            byte[] source = read(files.data.resolve(id + ".dat"));
             ByteArrayOutputStream decoded = new ByteArrayOutputStream();
             try (InputStream input = new GZIPInputStream(new ByteArrayInputStream(source))) {
                 byte[] block = new byte[8192];

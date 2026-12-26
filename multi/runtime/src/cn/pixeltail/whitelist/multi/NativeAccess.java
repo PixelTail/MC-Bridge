@@ -28,6 +28,7 @@ final class NativeAccess implements WhitelistHttp.Backend {
     private final Object list;
     private final PublicNames api;
     private final NativeRoster roster;
+    private final NativeCommands commands;
     private final Map<UUID, Object> sessions = new HashMap<>();
     private final Set<String> reported = new HashSet<>();
     private int ticks;
@@ -38,18 +39,21 @@ final class NativeAccess implements WhitelistHttp.Backend {
         this.server = server;
         list = api.call("MinecraftServer.getPlayerList", server);
         roster = new NativeRoster(server, list, api, managed);
+        commands = new NativeCommands(api, server);
     }
 
     void startWatching() throws IOException { roster.startWatching(); }
     Path file() { return roster.file; }
     void checkOwnership() throws IOException { roster.checkOwnership(); }
+    void beforeEdit() throws IOException { roster.beforeEdit(); }
+    void beforeReload() throws IOException { roster.beforeReload(); }
     public String loader() { return api.required("bridge.loader"); }
     public String version() { return api.required("bridge.mc"); }
     public boolean whitelistEnabled() { return roster.enabled(); }
     public boolean supportsWhitelistEnable() { return roster.canEnable(); }
     public boolean supportsWhitelistConvert() { return roster.canClaim() && messaging(); }
     public boolean supportsWhitelistRelease() { return roster.canClaim(); }
-    public boolean supportsCommands() { return api.available("DedicatedServer.runCommand"); }
+    public boolean supportsCommands() { return commands.supported(); }
     public boolean supportsUuidKick() { return supportsCommands() && api.available("ServerPlayer.getGameProfile"); }
 
     private void warnOnce(String label, RuntimeException failure) {
@@ -306,14 +310,6 @@ final class NativeAccess implements WhitelistHttp.Backend {
 
     @Override
     public JsonObject executeCommand(String command, String actor) {
-        if (!supportsCommands()) return WhitelistHttp.Backend.super.executeCommand(command, actor);
-        // The in-process command source captures replies. No RCON listener or password is used.
-        Object raw = api.call("DedicatedServer.runCommand", server, command);
-        String output = raw == null ? "" : raw.toString().replaceAll("(?i)\u00a7[0-9a-fk-orx]", "").trim();
-        JsonObject response = new JsonObject();
-        response.addProperty("ok", true);
-        response.addProperty("output", output.substring(0, Math.min(16384, output.length())));
-        response.addProperty("detail", "Command dispatched.");
-        return response;
+        return commands.execute(command, actor);
     }
 }

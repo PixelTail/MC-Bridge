@@ -56,10 +56,11 @@ public final class ForgeMod {
     @SubscribeEvent
     public void command(CommandEvent event) {
         String[] args = event.getParameters();
-        if (args == null || args.length < 2 || !("add".equals(args[0]) || "remove".equals(args[0]))) return;
+        if (args == null || args.length == 0) return;
         Object target = BridgeEvents.read(event, "getCommand");
         if (target != null && target.getClass().getName().equals("net.minecraft.command.server.CommandWhitelist")) {
-            bridge.whitelistEdit();
+            if (args.length == 1 && "reload".equals(args[0])) bridge.whitelistReload();
+            if (args.length >= 2 && ("add".equals(args[0]) || "remove".equals(args[0]))) bridge.whitelistEdit();
         }
     }
 

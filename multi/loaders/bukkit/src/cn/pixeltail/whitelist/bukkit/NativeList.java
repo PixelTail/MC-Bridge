@@ -14,10 +14,13 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 
@@ -186,24 +189,52 @@ final class NativeList {
         return entries;
     }
 
-    Map<UUID, Entry> verified() throws IOException {
-        Map<UUID, Entry> entries = live();
-        if (entries.isEmpty() && Files.notExists(file, LinkOption.NOFOLLOW_LINKS)) return entries;
-        if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
-            throw new IOException("Invalid whitelist file");
+    /** File evidence is kept only across one explicit native reload command. */
+    static final class Capture {
+        final Map<UUID,Entry> entries;
+        private final BasicFileAttributes stamp;
+        private final byte[] bytes;
+        Capture(Map<UUID,Entry> entries, BasicFileAttributes stamp, byte[] bytes) {
+            this.entries = entries;
+            this.stamp = stamp;
+            this.bytes = bytes;
         }
-        long length = Files.size(file);
-        if (length < 0 || length > MAX_FILE) throw new IOException("Invalid whitelist length");
-        String text;
+
+        boolean sameFile(Capture other) {
+            return stamp != null && other.stamp != null && sameStamp(stamp, other.stamp)
+                    && Arrays.equals(bytes, other.bytes);
+        }
+    }
+
+    private static boolean sameStamp(BasicFileAttributes a, BasicFileAttributes b) {
+        // fileKey is optional (notably null on Windows); never discard the
+        // provider's timestamp precision by converting FileTime to millis.
+        return a.isRegularFile() && b.isRegularFile() && a.size() == b.size()
+                && Objects.equals(a.fileKey(), b.fileKey()) && a.creationTime().equals(b.creationTime())
+                && a.lastModifiedTime().equals(b.lastModifiedTime());
+    }
+
+    Map<UUID,Entry> verified() throws IOException { return capture().entries; }
+
+    Capture capture() throws IOException {
+        Map<UUID, Entry> entries = live();
+        if (entries.isEmpty() && Files.notExists(file, LinkOption.NOFOLLOW_LINKS)) {
+            return new Capture(entries, null, null);
+        }
+        BasicFileAttributes before = Files.readAttributes(file, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+        long length = before.size();
+        if (!before.isRegularFile() || length < 0 || length > MAX_FILE) throw new IOException("Invalid whitelist file");
+        byte[] bytes = new byte[(int) length + 1];
         try (InputStream input = Files.newInputStream(file, LinkOption.NOFOLLOW_LINKS)) {
-            byte[] bytes = new byte[(int) length + 1];
             int n = 0, count;
             while (n < bytes.length && (count = input.read(bytes, n, bytes.length - n)) > 0) n += count;
             if (n != bytes.length - 1) throw new IOException("Whitelist changed while reading");
-            text = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes, 0, n)).toString();
         }
+        BasicFileAttributes after = Files.readAttributes(file, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+        if (!sameStamp(before,after)) throw new IOException("Whitelist changed while reading");
+        String text = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes, 0, (int) length)).toString();
         verifyFile(text, entries);
-        return entries;
+        return new Capture(entries, after, bytes);
     }
 
     static void verifyFile(String text, Map<UUID, Entry> live) throws IOException {

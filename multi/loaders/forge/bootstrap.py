@@ -133,5 +133,5 @@ def prepare(mc: str, loader: str, manifest: dict, output: Path, version: str) ->
     resources = Path(output) / f"{loader}-{mc}-resources"
     mod = resources / filename
     mod.parent.mkdir(parents=True, exist_ok=True)
-    mod.write_text(text, encoding="utf-8")
+    mod.write_text(text, encoding="utf-8", newline="\n")
     return {"sources": sources, "resources": resources, "classpath": classpath}

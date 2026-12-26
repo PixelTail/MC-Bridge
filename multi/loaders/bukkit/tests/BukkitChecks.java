@@ -9,6 +9,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.nio.file.attribute.FileTime;
 import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -146,7 +147,7 @@ public final class BukkitChecks {
         Path root = Files.createDirectories(Paths.get("synthetic"));
         Path file = Files.createDirectories(root.resolve("playerdata")).resolve(ID+".dat");
         Path stat = Files.createDirectories(root.resolve("stats")).resolve(ID+".json");
-        PlayerHistory history = new PlayerHistory(root);
+        PlayerHistory history = new PlayerHistory(WorldFiles.at(root, "1.17.1"));
         JsonObject row = new JsonObject();
         history.accept(ID, row);
         check(row.entrySet().isEmpty(), "missing stats and data");
@@ -202,7 +203,146 @@ public final class BukkitChecks {
         check(disconnected.receipt.join().get("kicked_online").getAsBoolean(), "synchronous disconnect");
     }
 
+    public static final class ExitHost {
+        public volatile boolean abnormalExit;
+        boolean stopping, running, stopped;
+        public Object getServer() { return this; }
+        public boolean isStopping() { return stopping; }
+        public boolean isRunning() { return running; }
+        public boolean isStopped() { return stopped; }
+    }
+
+    private static void exitChecks() {
+        ExitHost host = new ExitHost();
+        host.running = true;
+        check(ExitEvidence.read(host,"26.1.2") == ExitEvidence.CLEAN, "plugin-only unload on a running server");
+        host.stopping = true;
+        check(ExitEvidence.read(host,"26.1.2") == ExitEvidence.UNKNOWN, "no proof of safe shutdown yet");
+        host.stopped = true;
+        check(ExitEvidence.read(host,"26.1.2") == ExitEvidence.CRASH, "loop exit without clearing running");
+        host.running = false;
+        check(ExitEvidence.read(host,"26.1.2") == ExitEvidence.CLEAN, "safeShutdown clears running");
+        host.abnormalExit = true;
+        check(ExitEvidence.read(host,"26.1.2") == ExitEvidence.CRASH, "watchdog marker overrides other flags");
+        check(ExitEvidence.read(new Object(),"26.1.2") == ExitEvidence.UNKNOWN, "missing server access");
+        check(ExitEvidence.classify(true, false, null, null) == ExitEvidence.UNKNOWN, "unknown loop flags");
+        check(ExitEvidence.classify(null, null, false, true) == ExitEvidence.CLEAN, "legacy explicit stop");
+        check("u".equals(ExitEvidence.runningMethod("1.19.2")) && "v".equals(ExitEvidence.runningMethod("1.20.1"))
+                && ExitEvidence.runningMethod("1.19.3") == null, "only identified public mappings");
+    }
+
+    private static void layoutChecks() throws Exception {
+        Path root = Files.createDirectories(Paths.get("mixed-layout")).toAbsolutePath();
+        WorldFiles old = WorldFiles.at(root, "1.21.11");
+        WorldFiles modern = WorldFiles.at(root, "26.1.2");
+        check(old.data.equals(root.resolve("playerdata")) && old.stats.equals(root.resolve("stats")), "historical layout");
+        check(modern.data.equals(root.resolve("players/data")) && modern.stats.equals(root.resolve("players/stats")),
+                "26.x shared player root");
+        check(WorldFiles.at(root,"26.4.1").stats.equals(modern.stats), "subsequent 26.x layout");
+        check(WorldFiles.paired(modern.stats, modern.data, "26.1.2").stats.equals(modern.stats), "verified native pair");
+        rejected(() -> WorldFiles.paired(old.stats,modern.data,"26.1.2"),"mixed layouts rejected");
+        rejected(() -> WorldFiles.paired(modern.stats,root.resolve("other/players/data"),"26.1.2"),
+                "different worlds rejected");
+        rejected(() -> WorldFiles.at(root,"custom"),"unsupported layout cannot guess");
+        Files.createDirectories(old.stats);
+        Files.createDirectories(old.data);
+        Files.write(old.stats.resolve(ID+".json"),"{\"stat.playOneMinute\":123}".getBytes(StandardCharsets.UTF_8));
+        writeNbt(old.data.resolve(ID+".dat"), ID);
+        JsonObject row = new JsonObject();
+        PlayerHistory history = new PlayerHistory(modern);
+        history.accept(ID,row);
+        check(row.entrySet().isEmpty(), "modern worlds never fall back to old playerdata or old stats");
+        Files.createDirectories(modern.data);
+        Files.createDirectories(modern.stats);
+        Files.write(modern.stats.resolve(ID+".json"),"{\"stat.playOneMinute\":456}".getBytes(StandardCharsets.UTF_8));
+        writeNbt(modern.data.resolve(ID+".dat"), ID);
+        history.accept(ID,row);
+        check(row.get("play_ticks").getAsLong()==456 && row.get("first_join_ms").getAsLong()==1000, "modern data read");
+        writeNbt(modern.data.resolve(ID+".dat"), SECOND);
+        JsonObject wrong = new JsonObject();
+        history.accept(ID,wrong);
+        check(!wrong.has("first_join_ms") && !wrong.has("last_leave_ms"), "mismatched player never reads old NBT");
+    }
+
+    private static void recreate(StandIn host) {
+        host.entries.replaceAll((key,value) -> new Row(new GameProfile(key,value.user.name)));
+    }
+
+    private static void reloadChecks() throws Exception {
+        Path dir = Files.createDirectories(Paths.get("reload-fixture"));
+        Path file = dir.resolve("whitelist.json");
+        StandIn host = new StandIn(file.toFile());
+        NativeList list = new NativeList(host, StandIn.class.getMethod("currentList"), host, Row.class);
+        host.add(new Row(new GameProfile(ID,"ManagedFox")));
+        host.add(new Row(new GameProfile(SECOND,"ManualOtter")));
+        host.save();
+        ManagedStore owners = new ManagedStore(dir.resolve("managed.json"));
+        owners.loadAndMigrate(file);
+        owners.claim(ID, OWNER);
+        Map<UUID,Object> tracked = new LinkedHashMap<>();
+        tracked.put(ID, host.entries.get(ID));
+        check(ReloadProof.matches("/whitelist reload") && ReloadProof.matches("minecraft:whitelist  reload"),
+                "explicit server and player reload");
+        check(!ReloadProof.matches("whitelist remove ManagedFox") && !ReloadProof.matches("/proxy:whitelist reload")
+                && !ReloadProof.matches("say whitelist reload"), "no inferred command");
+        check(ReloadProof.begin(list,owners,tracked,0,() -> false)==null,"no proof on cancellation");
+        ReloadProof good = ReloadProof.begin(list,owners,tracked,0,() -> true);
+        recreate(host);
+        check(good.rebind(list,owners,tracked,0) && tracked.get(ID) == host.entries.get(ID), "intact reload keeps ownership");
+        check(!good.rebind(list,owners,tracked,0),"reload evidence is single-use");
+        check(OWNER.equals(owners.verifiedOwner(ID)) && !owners.isManaged(SECOND),"manual row still manual");
+        ReloadProof changed = ReloadProof.begin(list,owners,tracked,0,() -> true);
+        Row original = host.entries.get(ID);
+        host.add(new Row(original.user));
+        check(!changed.rebind(list,owners,tracked,0) && tracked.get(ID)==original, "partial replacement is not reload");
+        rejected(() -> ReloadProof.begin(list,owners,tracked,0,() -> true), "no proof with previously replaced key");
+        host.add(original);
+        ReloadProof modified = ReloadProof.begin(list,owners,tracked,0,() -> true);
+        recreate(host);
+        Files.setLastModifiedTime(file, FileTime.fromMillis(Files.getLastModifiedTime(file).toMillis()+6000));
+        check(!modified.rebind(list,owners,tracked,0),"same content with changed file timestamp");
+        tracked.put(ID, host.entries.get(ID));
+        ReloadProof command = ReloadProof.begin(list,owners,tracked,0,() -> true);
+        recreate(host);
+        check(!command.rebind(list,owners,tracked,1),"other mutation invalidates reload");
+        tracked.put(ID, host.entries.get(ID));
+        ReloadProof drift = ReloadProof.begin(list,owners,tracked,1,() -> true);
+        recreate(host);
+        owners.releaseClaim(ID,OWNER);
+        owners.claim(ID,OTHER);
+        check(!drift.rebind(list,owners,tracked,1),"changed sidecar cannot be rebound");
+        tracked.put(ID, host.entries.get(ID));
+        ReloadProof rewritten = ReloadProof.begin(list,owners,tracked,1,() -> true);
+        FileTime time = Files.getLastModifiedTime(file);
+        String contents = new String(Files.readAllBytes(file), StandardCharsets.UTF_8);
+        String[] lines = contents.substring(1,contents.length()-1).split("(?<=\\}),(?=\\{)");
+        Files.write(file,("["+lines[1]+","+lines[0]+"]").getBytes(StandardCharsets.UTF_8));
+        Files.setLastModifiedTime(file,time);
+        recreate(host);
+        check(!rewritten.rebind(list,owners,tracked,1),"identical table and timestamp but different bytes");
+        tracked.put(ID, host.entries.get(ID));
+        ReloadProof modifiedName = ReloadProof.begin(list,owners,tracked,1,() -> true);
+        recreate(host);
+        host.add(new Row(new GameProfile(SECOND,"EditedOtter")));
+        host.save();
+        check(!modifiedName.rebind(list,owners,tracked,1),"manual edit of one line prevents blanket rebind");
+    }
+
+    private static void switchChecks() {
+        String dedicated = "net.minecraft.server.v1_13_R2.DedicatedServer";
+        check(ServerSwitch.isLegacyEnforcement("1.13.2-R0.1-SNAPSHOT", dedicated), "exact legacy API revision");
+        check(ServerSwitch.isLegacyEnforcement("1.13.2", dedicated), "exact version without snapshot suffix");
+        check(!ServerSwitch.isLegacyEnforcement("1.13.1", dedicated), "do not guess mappings on older patch");
+        check(!ServerSwitch.isLegacyEnforcement("1.13.20", dedicated), "version prefix is not a match");
+        check(!ServerSwitch.isLegacyEnforcement("1.13.2", "example.DedicatedServer"), "unverified distribution");
+        check(!ServerSwitch.isLegacyEnforcement("1.17.1", "net.minecraft.server.dedicated.DedicatedServer"), "modern getter only");
+    }
+
     public static void main(String[] args) throws Exception {
+        layoutChecks();
+        exitChecks();
+        reloadChecks();
+        switchChecks();
         kickChecks();
         nativeChecks();
         historyChecks();

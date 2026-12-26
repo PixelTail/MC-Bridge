@@ -26,6 +26,7 @@ CLASS_NAMES = {
     "LevelResource": ("world.level.storage.LevelResource",),
     "CommandSource": ("commands.CommandSource",),
     "CommandSourceStack": ("commands.CommandSourceStack",),
+    "CommandResultCallback": ("commands.CommandResultCallback",),
     "Commands": ("commands.Commands",),
     "SharedConstants": ("SharedConstants",),
     "WorldVersion": ("WorldVersion",),
@@ -44,6 +45,7 @@ LOOKUPS = {
         "setUsingWhitelist": "setUsingWhitelist(boolean)",
         "isStopped": "isStopped()",
         "isRunning": "isRunning()",
+        "isSameThread": "isSameThread()",
         "getAverageTickTimeNanos": "getAverageTickTimeNanos()",
         "getAverageTickTime": "getAverageTickTime()",
         "getCommands": "getCommands()",
@@ -127,6 +129,26 @@ LOOKUPS = {
     "CommandSourceStack": {
         "withSource": "withSource(CommandSource)",
         "withPermission": "withPermission(int)",
+        "withCallback": "withCallback(CommandResultCallback) withCallback(ResultConsumer)",
+        "getPosition": "getPosition()",
+        "getRotation": "getRotation()",
+        "getLevel": "getLevel()",
+        "getTextName": "getTextName()",
+        "getDisplayName": "getDisplayName()",
+        "getEntity": "getEntity()",
+        "hasPermission": "hasPermission(int)",
+    },
+    "CommandSource": {
+        "sendSystemMessage": "sendSystemMessage(Component) sendMessage(Component,UUID) sendMessage(Component)",
+        "acceptsSuccess": "acceptsSuccess()",
+        "acceptsFailure": "acceptsFailure()",
+        "shouldInformAdmins": "shouldInformAdmins()",
+        "alwaysAccepts": "alwaysAccepts()",
+    },
+    "CommandResultCallback": {
+        "onResult": "onResult(boolean,int)",
+        "onSuccess": "onSuccess(int)",
+        "onFailure": "onFailure()",
     },
     "SharedConstants": {"getCurrentVersion": "getCurrentVersion()"},
     "WorldVersion": {"getName": "getName() name()"},
@@ -138,12 +160,16 @@ EXTERNAL = {
     "Object": "java/lang/Object",
     "String": "java/lang/String",
     "UUID": "java/util/UUID",
+    "ResultConsumer": "com/mojang/brigadier/ResultConsumer",
 }
 
 
 # 1.12.2 / 1.13.2 predate server_mappings. Select the equivalent public
 # declarations by their MCP names; the runtime names still come from TSRG.
 LEGACY_CLASSES = {
+    "CommandSource": ("command.ICommandSource", "command.ICommandSender"),
+    "CommandSourceStack": ("command.CommandSource",),
+    "Commands": ("command.Commands", "command.ICommandManager"),
     "MinecraftServer": ("server.MinecraftServer",),
     "DedicatedServer": ("server.dedicated.DedicatedServer",),
     "PlayerList": ("server.management.PlayerList",),
@@ -166,6 +192,9 @@ LEGACY_CLASSES = {
 LEGACY_LOOKUPS = {
     "MinecraftServer": {
         "getPlayerList": "getPlayerList()",
+        "getCommands": "getCommandManager()",
+        "createCommandSourceStack": "getCommandSource()",
+        "isSameThread": "isCallingFromMinecraftThread()",
         "getServerDirectory": "getDataDirectory()",
         "getFolderName": "getFolderName()",
         "getServerVersion": "getMinecraftVersion()",
@@ -221,6 +250,27 @@ LEGACY_LOOKUPS = {
         "getConnection": "getNetworkManager()",
     },
     "Connection": {"isConnected": "isChannelOpen()"},
+    "Component": {"getString": "getString() getUnformattedText()"},
+    "CommandSource": {
+        "sendSystemMessage": "sendMessage(Component)",
+        "acceptsSuccess": "shouldReceiveFeedback() sendCommandFeedback()",
+        "acceptsFailure": "shouldReceiveErrors()",
+        "shouldInformAdmins": "allowLogging()",
+    },
+    "CommandSourceStack": {
+        "withCallback": "withResultConsumer(ResultConsumer)",
+        "getPosition": "getPos()",
+        "getRotation": "getRotation()",
+        "getLevel": "getWorld()",
+        "getTextName": "getName()",
+        "getDisplayName": "getDisplayName()",
+        "getEntity": "getEntity()",
+        "hasPermission": "hasPermissionLevel(int)",
+    },
+    "Commands": {
+        "performCommand": "handleCommand(CommandSourceStack,String)",
+        "executeCommand": "executeCommand(CommandSource,String)",
+    },
     "ChatVisibility": {"HIDDEN": "HIDDEN"},
     "StatType": {"get": "get(Object)"},
     "Stats": {"CUSTOM": "CUSTOM", "PLAY_TIME": "PLAY_ONE_MINUTE"},

@@ -43,6 +43,7 @@ final class NativeRoster {
     private final Object players;
     private final ManagedStore managed;
     private final Map<UUID, Object> ownedEntries = new HashMap<>();
+    private ReloadProof proof;
     private final Path settings;
     private final byte[] original;
     private final String profileClass;
@@ -161,6 +162,39 @@ final class NativeRoster {
             if (names.containsKey(id)) ownedEntries.put(id, entry(id, names.get(id)));
         }
         prune(names);
+        remember(names);
+    }
+
+    private void remember(Map<UUID, String> names) {
+        proof = null;
+        if (ownedEntries.isEmpty()) return;
+        try {
+            proof = new ReloadProof(file, names, managed.snapshot(), this::entry);
+        } catch (IOException | RuntimeException unrecoverable) {
+            LOG.warning("PixelTail cannot verify future native reloads from this list revision.");
+        }
+    }
+
+    void beforeEdit() throws IOException {
+        checkOwnership();
+        // An explicit add or remove cannot be a plain reload, even on a filesystem
+        // with coarse modification times. An intervening verification re-arms it.
+        proof = null;
+    }
+
+    void beforeReload() throws IOException {
+        checkOwnership();
+        remember(verified());
+    }
+
+    private boolean preserveReload(Set<String> changed) throws IOException {
+        if (proof == null || changed.size() != ownedEntries.size() || !proof.rebuilt(this::entry)) return false;
+        Map<UUID, String> rows = verified();
+        managed.verifiedOwner(ownedEntries.keySet().iterator().next());
+        if (!proof.sameContent(file, rows, managed.snapshot())) return false;
+        for (UUID id : ownedEntries.keySet()) ownedEntries.put(id, entry(id, rows.get(id)));
+        remember(rows);
+        return true;
     }
 
     private void prune(Map<UUID, String> entries) throws IOException {
@@ -181,6 +215,8 @@ final class NativeRoster {
     void checkOwnership() throws IOException {
         Set<String> changed = replaced();
         if (!changed.isEmpty()) {
+            if (preserveReload(changed)) return;
+            proof = null;
             for (String raw : changed) ownedEntries.remove(UUID.fromString(raw));
             managed.relinquish(changed);
         } else managed.flushRemovals();
@@ -244,6 +280,7 @@ final class NativeRoster {
         Map<UUID, String> names = verified();
         if (reconcile) prune(names);
         if (!names.isEmpty()) managed.verifiedOwner(names.keySet().iterator().next());
+        if (reconcile && !names.isEmpty()) remember(names);
         JsonArray result = new JsonArray();
         for (Map.Entry<UUID, String> item : names.entrySet()) {
             JsonObject row = new JsonObject();
@@ -273,6 +310,7 @@ final class NativeRoster {
         Object original = entry(id, name);
         managed.claim(id, owner);
         ownedEntries.put(id, original);
+        remember(verified());
         return checkClaim(id, name, owner) == ClaimState.OWNED;
     }
 
@@ -280,6 +318,7 @@ final class NativeRoster {
         if (checkClaim(id, name, owner) != ClaimState.OWNED) return false;
         managed.releaseClaim(id, owner);
         ownedEntries.remove(id);
+        remember(verified());
         return checkClaim(id, name, owner) == ClaimState.MANUAL;
     }
 
@@ -315,6 +354,7 @@ final class NativeRoster {
             if (change.adopt()) {
                 managed.put(id, change.owner());
                 ownedEntries.put(id, entry(id, previous));
+                remember(names);
                 return result("present", true, true, false, id, previous, "Existing entry adopted.");
             }
             Object roster = current();
@@ -327,9 +367,13 @@ final class NativeRoster {
                     (prior, replacement) -> replace(roster, profile, replacement));
             if (after != null) {
                 ownedEntries.put(id, after);
+                names.put(id, change.name());
+                remember(names);
                 return result("present", true, true, false, id, change.name(), "Entry verified.");
             }
             ownedEntries.remove(id);
+            names.remove(id);
+            remember(names);
             boolean kicked = disconnect.test(id, previous);
             return result("absent", false, true, false, id, null, kicked, "Managed entry removed.");
         } catch (ManagedStore.RollbackFailed failure) {

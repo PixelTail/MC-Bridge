@@ -188,7 +188,7 @@ def build(mc, loader, jar, mojmap=None, runtime=None, mcp=None):
     result = {"mc": mc, "loader": loader, "namespace": namespace,
               "class.GameProfile": EXTERNAL["GameProfile"].replace("/", ".")}
     for alias, raw in sorted(raw_types.items()):
-        if raw not in api or not api[raw].public:
+        if alias in EXTERNAL or raw not in api or not api[raw].public:
             continue
         target = translated.get(raw, raw)
         if "/" not in target:
@@ -216,7 +216,9 @@ def check_contract(data):
     required = (
         "class.MinecraftServer", "class.UserWhiteListEntry", "class.GameProfile",
         "MinecraftServer.getPlayerList", "MinecraftServer.getServerDirectory",
-        "MinecraftServer.isRunning", "MinecraftServer.isStopped", "DedicatedServer.runCommand",
+        "MinecraftServer.isRunning", "MinecraftServer.isStopped", "MinecraftServer.isSameThread",
+        "MinecraftServer.getCommands", "class.CommandSource", "CommandSource.sendSystemMessage",
+        "CommandSource.acceptsSuccess", "Component.getString",
         "PlayerList.getWhiteList", "PlayerList.getPlayers", "PlayerList.getPlayer",
         "PlayerList.isWhiteListed", "UserWhiteList.getUserList", "StoredUserList.get",
         "StoredUserList.getFile", "StoredUserList.isEmpty", "StoredUserList.add",
@@ -232,6 +234,23 @@ def check_contract(data):
         ("PlayerList.isUsingWhitelist", "MinecraftServer.isUsingWhitelist"),
         ("PlayerList.setUsingWhiteList", "MinecraftServer.setUsingWhitelist"),
     )
+    # The native command collector requires explicit result evidence. A
+    # String-returning dedicated-server console method is not that evidence.
+    if data.get("mc") == "1.12.2":
+        required += ("Commands.executeCommand",)
+    else:
+        required += ("MinecraftServer.createCommandSourceStack", "CommandSourceStack.withCallback",
+                     "CommandSource.acceptsFailure", "CommandSource.shouldInformAdmins")
+        alternatives += (("Commands.performPrefixedCommand", "Commands.performCommand"),)
+        if "CommandSourceStack.withSource" not in data:
+            required += tuple("CommandSourceStack." + key for key in (
+                "getPosition", "getRotation", "getLevel", "getTextName", "getDisplayName",
+                "getEntity", "hasPermission",
+            ))
+        if not data.get("CommandSourceStack.withCallback.desc", "").startswith(
+                "(Lcom/mojang/brigadier/ResultConsumer;)"):
+            required += ("class.CommandResultCallback", "CommandResultCallback.onResult",
+                         "CommandResultCallback.onSuccess", "CommandResultCallback.onFailure")
     missing = [key for key in required if key not in data]
     missing += [" or ".join(group) for group in alternatives if not set(group).intersection(data)]
     if missing:

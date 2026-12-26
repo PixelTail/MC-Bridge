@@ -110,8 +110,11 @@ public final class BridgeHooks implements Executor {
                 case "command":
                 case "whitelist_edit":
                     if (context == null || (context instanceof String && ((String) context).contains("whitelist"))) {
-                        h.backend.checkOwnership();
+                        h.backend.beforeEdit();
                     }
+                    break;
+                case "whitelist_reload":
+                    h.backend.beforeReload();
                     break;
                 case "stopping":
                     // Fabric invokes its stop callbacks on both normal and exceptional paths.

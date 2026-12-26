@@ -11,9 +11,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
-import java.util.List;
 import java.util.Properties;
-import org.bukkit.World;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.HandlerList;
@@ -21,6 +19,9 @@ import org.bukkit.event.Listener;
 import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.event.player.PlayerKickEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
+import org.bukkit.event.player.PlayerCommandPreprocessEvent;
+import org.bukkit.event.server.RemoteServerCommandEvent;
+import org.bukkit.event.server.ServerCommandEvent;
 import org.bukkit.plugin.java.JavaPlugin;
 
 /** One API-only entry point for Bukkit, Spigot, Paper, Purpur and Folia. */
@@ -45,10 +46,13 @@ public final class WhitelistPlugin extends JavaPlugin implements Listener {
             try (Reader reader = Files.newBufferedReader(settings, StandardCharsets.UTF_8)) { conf.load(reader); }
             if (!Boolean.parseBoolean(conf.getProperty("enabled", "false").trim())) return;
             threads = new BukkitThreads(this);
-            List<World> worlds = getServer().getWorlds();
-            Path level = worlds.isEmpty() ? null : worlds.get(0).getWorldFolder().toPath();
-            telemetry = new BridgeTelemetry(dir, level == null ? null : level.resolve("stats"));
-            if (level != null) telemetry.history(new PlayerHistory(level));
+            WorldFiles files = null;
+            try { files = WorldFiles.active(getServer()); }
+            catch (IOException | ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
+                getLogger().warning("Cannot verify both native player directories. Offline world reads disabled.");
+            }
+            telemetry = new BridgeTelemetry(dir, files == null ? null : files.stats);
+            if (files != null) telemetry.history(new PlayerHistory(files));
             managed = new ManagedStore(dir.resolve("managed.json"));
             NativeList nativeList = null;
             try {
@@ -83,6 +87,7 @@ public final class WhitelistPlugin extends JavaPlugin implements Listener {
     private void pulse() {
         BukkitBridge current = backend;
         if (current == null) return;
+        current.finishReload();
         if (isPaused != null) try {
             if (Boolean.TRUE.equals(isPaused.invoke(getServer()))) { telemetry.paused(true); return; }
         } catch (ReflectiveOperationException | RuntimeException ignored) { isPaused = null; }
@@ -108,7 +113,38 @@ public final class WhitelistPlugin extends JavaPlugin implements Listener {
         if (current != null) current.leave(event.getPlayer());
     }
 
-    @Override public void onDisable() { stop(true); }
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    public void onConsole(ServerCommandEvent event) {
+        BukkitBridge current = backend;
+        if (current != null && ReloadProof.matches(event.getCommand())) {
+            current.observeReload(event.getSender(), () -> !cancelled(event) && ReloadProof.matches(event.getCommand()));
+        }
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    public void onRemote(RemoteServerCommandEvent event) { onConsole(event); }
+
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    public void onPlayerCommand(PlayerCommandPreprocessEvent event) {
+        BukkitBridge current = backend;
+        if (current != null && ReloadProof.matches(event.getMessage())) {
+            current.observeReload(event.getPlayer(), () -> !event.isCancelled() && ReloadProof.matches(event.getMessage()));
+        }
+    }
+
+    // ServerCommandEvent was not cancellable in the oldest supported API.
+    private static boolean cancelled(Object event) {
+        return event instanceof org.bukkit.event.Cancellable && ((org.bukkit.event.Cancellable) event).isCancelled();
+    }
+
+    @Override public void onDisable() {
+        ExitEvidence exit = backend == null ? ExitEvidence.UNKNOWN : ExitEvidence.read(getServer(), backend.version());
+        if (exit == ExitEvidence.CRASH && telemetry != null) telemetry.crash();
+        if (exit == ExitEvidence.UNKNOWN && bridge != null) {
+            getLogger().warning("Cannot confirm a normal shutdown. Keeping the unfinished instance marker.");
+        }
+        stop(exit == ExitEvidence.CLEAN);
+    }
 
     private void stop(boolean clean) {
         HandlerList.unregisterAll((Listener) this);

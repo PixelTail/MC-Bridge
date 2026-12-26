@@ -25,6 +25,7 @@ import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BooleanSupplier;
 import org.bukkit.Server;
+import org.bukkit.command.CommandSender;
 import org.bukkit.entity.Player;
 import org.bukkit.event.Cancellable;
 import org.bukkit.event.Event;
@@ -45,13 +46,14 @@ final class BukkitBridge implements WhitelistHttp.Backend {
     private static final Method CONNECTED = Roster.optional(Player.class, "isConnected");
     private final String version, brand;
     private final Map<UUID,Object> ownedEntries = new HashMap<>();
-    private final ConcurrentMap<UUID,Object> manual = new ConcurrentHashMap<>();
+    private final ConcurrentMap<UUID,NativeList.Entry> manual = new ConcurrentHashMap<>();
     private final ConcurrentMap<UUID,KickEvidence> kicks = new ConcurrentHashMap<>();
     private final AtomicLong nativeEpoch = new AtomicLong();
     private final ThreadLocal<Edit> editing = new ThreadLocal<>();
     private volatile boolean stopped;
     private volatile boolean enabled;
     private boolean editInProgress;
+    private ReloadProof pendingReload;
 
     BukkitBridge(Plugin plugin, BukkitThreads threads, BridgeTelemetry telemetry, NativeList list, ManagedStore owners)
             throws IOException {
@@ -126,15 +128,22 @@ final class BukkitBridge implements WhitelistHttp.Backend {
             else kick.expire(now);
         });
         if (sample) roster.sample();
-        if (list == null || editInProgress || (!sample && manual.isEmpty() && kicks.isEmpty())) return;
+        if (list == null || editInProgress) return;
         try {
-            Map<UUID,NativeList.Entry> current = list.live();
-            if (sample) reconcile(current, true);
-            kicks.forEach((id, kick) -> { if (current.containsKey(id)) kick.reject(); });
-            manual.forEach((id, witness) -> {
-                NativeList.Entry entry = current.get(id);
-                if (entry == null || entry.nativeEntry != witness || owners.isManaged(id)) manual.remove(id, witness);
-            });
+            if (sample && !ownedEntries.isEmpty()) reconcile(list.live(), true);
+            // Never scan the file or the whole whitelist once per game tick
+            // for an entity receipt. Check only the exact pending UUIDs.
+            for (Map.Entry<UUID,KickEvidence> item : kicks.entrySet()) {
+                UUID id = item.getKey();
+                Roster.Online player = roster.cached(id);
+                if (player != null && list.current(list.profile(id,player.name)) != null) item.getValue().reject();
+            }
+            for (Map.Entry<UUID,NativeList.Entry> item : manual.entrySet()) {
+                NativeList.Entry witness = item.getValue();
+                if (list.current(witness.profile) != witness.nativeEntry || owners.isManaged(item.getKey())) {
+                    manual.remove(item.getKey(), witness);
+                }
+            }
         } catch (IOException | RuntimeException failure) {
             manual.clear();
             kicks.values().forEach(KickEvidence::reject);
@@ -142,12 +151,40 @@ final class BukkitBridge implements WhitelistHttp.Backend {
     }
 
     void close() {
+        finishReload();
         stopped = true;
         kicks.values().forEach(KickEvidence::reject);
         manual.clear();
         roster.close();
         if (list != null && !editInProgress) try { reconcile(list.live(), true); }
         catch (IOException | RuntimeException failed) { plugin.getLogger().warning("Final whitelist check unavailable."); }
+    }
+
+    void observeReload(CommandSender sender, BooleanSupplier signal) {
+        if (stopped || list == null || editInProgress || !threads.ownsGlobalState()
+                || (!sender.isOp() && !sender.hasPermission("minecraft.command.whitelist")
+                && !sender.hasPermission("bukkit.command.whitelist.reload"))) return;
+        finishReload();
+        try {
+            pendingReload = ReloadProof.begin(list, owners, ownedEntries, nativeEpoch.get(), signal);
+        } catch (IOException | RuntimeException unavailable) {
+            plugin.getLogger().warning("Cannot prove whitelist state before reload. Replaced entries require ownership review.");
+        }
+    }
+
+    void finishReload() {
+        ReloadProof proof = pendingReload;
+        if (proof == null) return;
+        pendingReload = null;
+        try {
+            if (!proof.rebind(list, owners, ownedEntries, nativeEpoch.get())) reconcile(list.live(), true);
+        } catch (IOException | RuntimeException failure) {
+            plugin.getLogger().warning("Whitelist reload could not be verified. Check native entries and ownership.");
+            try { reconcile(list.live(), true); }
+            catch (IOException | RuntimeException unavailable) {
+                plugin.getLogger().warning("Whitelist ownership reconciliation pending.");
+            }
+        }
     }
 
     private static final class Edit {
@@ -191,10 +228,12 @@ final class BukkitBridge implements WhitelistHttp.Backend {
         owners.verifiedOwner(new UUID(0,0));
         owners.relinquish(removed);
         for (String id : removed) ownedEntries.remove(UUID.fromString(id));
+        plugin.getLogger().warning("Whitelist entries replaced externally. Ownership released; native entries were not changed.");
     }
 
     private Map<UUID,NativeList.Entry> verified(boolean repair) throws IOException {
         if (stopped || list == null || editInProgress) throw new IOException("Native whitelist unavailable");
+        finishReload();
         Map<UUID,NativeList.Entry> entries = list.verified();
         reconcile(entries, repair);
         owners.verifiedOwner(new UUID(0,0));
@@ -232,8 +271,9 @@ final class BukkitBridge implements WhitelistHttp.Backend {
     @Override public boolean promptTargetCurrent(UUID id, String name, ClaimTarget target) throws IOException {
         if (!threads.folia) return WhitelistHttp.Backend.super.promptTargetCurrent(id, name, target);
         Roster.Online current = roster.cached(id);
+        NativeList.Entry witness = manual.get(id);
         return enabled && !stopped && current != null && target.player() == current.player
-                && manual.get(id) == target.entry() && current.player.isOnline()
+                && witness != null && witness.nativeEntry == target.entry() && current.player.isOnline()
                 && id.equals(current.player.getUniqueId()) && name.equals(current.player.getName());
     }
 
@@ -248,8 +288,9 @@ final class BukkitBridge implements WhitelistHttp.Backend {
         }
         if (entry == null || owners.isManaged(entry.id)) return CompletableFuture.completedFuture(false);
         UUID id = entry.id;
-        manual.put(id, target.entry());
-        delivered.whenComplete((value, error) -> manual.remove(id, target.entry()));
+        NativeList.Entry witness = entry;
+        manual.put(id, witness);
+        delivered.whenComplete((value, error) -> manual.remove(id, witness));
         threads.entity(player, () -> {
             try {
                 if (stopped || epoch != nativeEpoch.get() || !active.getAsBoolean()) {

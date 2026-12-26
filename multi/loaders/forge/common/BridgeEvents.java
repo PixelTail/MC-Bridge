@@ -15,6 +15,7 @@ final class BridgeEvents {
             "^\\s*/?(?:(?:minecraft:)?execute\\s+.+\\s+run\\s+)?"
             + "(?:minecraft:)?whitelist\\s+(?:add|remove)\\s+\\S");
     private static final Set<String> WARNED = ConcurrentHashMap.newKeySet();
+    private static final Pattern RELOAD = Pattern.compile("^\\s*/?(?:minecraft:)?whitelist\\s+reload\\s*$");
     private final Sink sink;
     private Object server;
     private boolean stopping;
@@ -65,6 +66,11 @@ final class BridgeEvents {
         Object raw = parsed.getClass().getName().equals("net.minecraft.commands.ParseBox$Result")
                 ? read(parsed, "commandString") : read(read(parsed, "getReader"), "getString");
         if (raw instanceof String && WHITELIST_EDIT.matcher((String) raw).find()) whitelistEdit();
+        else if (raw instanceof String && RELOAD.matcher((String) raw).matches()) whitelistReload();
+    }
+
+    void whitelistReload() {
+        if (server != null) sink.handle("whitelist_reload", server, null);
     }
 
     void whitelistEdit() {
