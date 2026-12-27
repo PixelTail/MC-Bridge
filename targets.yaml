@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "release": "0.5.0",
+  "release": "0.6.0",
   "protocol": 2,
   "description": "Dedicated server build targets. Verification is recorded separately.",
   "minecraft_lanes": [

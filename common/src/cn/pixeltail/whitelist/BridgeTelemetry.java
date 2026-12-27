@@ -32,7 +32,7 @@ import java.util.stream.Collectors;
  * explicitly named durations. Native play time is a count of game ticks, not wall time.
  */
 public final class BridgeTelemetry implements AutoCloseable {
-    static final String RELEASE = "0.5.0";
+    static final String RELEASE = "0.6.0";
     private static final long STALL_NANOS = TimeUnit.SECONDS.toNanos(30);
     private final String instance = UUID.randomUUID().toString();
     private final LongSupplier nanos;
@@ -312,6 +312,13 @@ public final class BridgeTelemetry implements AutoCloseable {
         row.addProperty("at_ms", now);
         ++seq;
         describe(row);
+        return row;
+    }
+
+    synchronized JsonObject bindingEvent(UUID id, String name, String action) {
+        JsonObject row = event("binding_request", action, millis.getAsLong());
+        row.addProperty("uuid", id.toString());
+        row.addProperty("name", name);
         return row;
     }
 

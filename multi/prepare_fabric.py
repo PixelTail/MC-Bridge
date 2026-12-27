@@ -34,6 +34,13 @@ MAVEN = "https://maven.fabricmc.net/"
 REMAPPER = "tiny-remapper-0.15.0-fat.jar"
 REMAPPER_HASH = "ca93f562ab05daea928c7b89a355188c068d6154c9f7f485e8704dbaf35bfd44"
 API_MODULES = ("fabric-api-base", "fabric-lifecycle-events-v1", "fabric-networking-api-v1")
+COMMAND_MODULE = "fabric-command-api-v2"
+
+
+def api_modules(mc):
+    # Only this target lacks Commands.getDispatcher(). Its pinned API jar
+    # already contains the v2 event implementation. Older releases need no change.
+    return (*API_MODULES, COMMAND_MODULE) if mc == "26.4.1" else API_MODULES
 
 
 def digest(path, algorithm="sha256"):
@@ -134,6 +141,7 @@ def loader_inputs(folder, mc, version, offline):
 
 
 def api_inputs(folder, mc, version, offline):
+    required = api_modules(mc)
     main = maven(folder / "mods", "net.fabricmc.fabric-api:fabric-api:" + version,
                  ARTIFACTS["fabric-api:" + version], offline)
     mods, modules = [main], []
@@ -143,18 +151,18 @@ def api_inputs(folder, mc, version, offline):
                 continue
             blob = archive.read(name)
             with zipfile.ZipFile(io.BytesIO(blob)) as jar:
-                if json.loads(jar.read("fabric.mod.json"))["id"] not in API_MODULES:
+                if json.loads(jar.read("fabric.mod.json"))["id"] not in required:
                     continue
             modules.append(fetch(folder / "api" / Path(name).name, hashlib.sha256(blob).hexdigest(),
                                  embedded=lambda: blob))
     # Older Maven versions ship the API marker separately from its modules.
     if not modules:
-        for module in API_MODULES:
+        for module in required:
             sub_version, checksum = ARTIFACTS[module + ":" + mc]
             modules.append(maven(folder / "mods", f"net.fabricmc.fabric-api:{module}:{sub_version}",
                                  checksum, offline))
         mods.extend(modules)
-    if len(modules) != len(API_MODULES):
+    if len(modules) != len(required):
         raise ValueError("Incomplete Fabric API modules")
     return mods, modules
 
@@ -187,10 +195,16 @@ def remap(folder, game, mappings, libs, java, offline):
     return output
 
 
-def metadata(mc, version="0.5.0"):
+def metadata(mc, version=None):
+    if version is None:
+        version = json.loads((ROOT.parent / "targets.yaml").read_text(encoding="utf-8"))["release"]
     loader, _, _ = TARGETS[mc]
     template = (ROOT / "loaders/fabric/resources/fabric.mod.json").read_text(encoding="utf-8")
-    return json.loads(Template(template).substitute(mc=mc, loader=loader, version=version))
+    descriptor = json.loads(Template(template).substitute(mc=mc, loader=loader, version=version))
+    if COMMAND_MODULE in api_modules(mc):
+        descriptor["depends"][COMMAND_MODULE] = "*"
+        descriptor["entrypoints"]["server"].append("cn.pixeltail.whitelist.multi.fabric.FabricCommands")
+    return descriptor
 
 
 def prepare(mc, cache, java, offline=False):

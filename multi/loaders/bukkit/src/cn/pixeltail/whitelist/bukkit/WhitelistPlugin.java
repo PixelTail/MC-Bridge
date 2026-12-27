@@ -67,6 +67,13 @@ public final class WhitelistPlugin extends JavaPlugin implements Listener {
             backend = new BukkitBridge(this, threads, telemetry, nativeList, managed);
             getServer().getPluginManager().registerEvents(this, this);
             backend.watchNativeChanges(this);
+            try { backend.installBinding(); }
+            catch (RuntimeException | LinkageError unavailable) {
+                getLogger().warning("Cannot register the local player command. Binding requests disabled.");
+            }
+            if (!backend.supportsBindingCommand()) {
+                getLogger().warning("/qqbind is unavailable or already registered. Existing commands were left intact.");
+            }
             try { isPaused = getServer().getClass().getMethod("isPaused"); }
             catch (NoSuchMethodException absent) { isPaused = null; }
             threads.tick(this::pulse);
@@ -74,10 +81,12 @@ public final class WhitelistPlugin extends JavaPlugin implements Listener {
                     Integer.parseInt(conf.getProperty("port","42170").trim()),
                     conf.getProperty("server_identity","").trim(), conf.getProperty("token","").trim(),
                     false, CommandPolicy.fromProperties(conf), threads, backend, telemetry);
+            backend.startBinding(bridge);
             getLogger().info("PixelTail bridge v2 is listening on " + bridge.boundAddress() + ". "
                     + backend.loader() + " " + backend.version() + ", whitelist writes=" + backend.supportsWhitelistApply()
                     + ", enable=" + backend.supportsWhitelistEnable() + ", claims=" + backend.supportsWhitelistConvert()
-                    + ", UUID kick=" + backend.supportsUuidKick() + ".");
+                    + ", UUID kick=" + backend.supportsUuidKick()
+                    + ", qqbind=" + backend.supportsBindingCommand() + ".");
         } catch (IOException | ReflectiveOperationException | RuntimeException | LinkageError error) {
             stop(false);
             getLogger().severe("PixelTail startup failed (" + error.getClass().getSimpleName() + "). Check server API and configuration.");

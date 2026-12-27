@@ -18,6 +18,9 @@ import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.Executor;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.function.Consumer;
 import java.util.logging.Logger;
 
 /** Public, descriptor-checked game API. Its state is owned exclusively by the tick thread. */
@@ -29,6 +32,12 @@ final class NativeAccess implements WhitelistHttp.Backend {
     private final PublicNames api;
     private final NativeRoster roster;
     private final NativeCommands commands;
+    private final boolean legacyCommand;
+    private final boolean suppliedTree;
+    private volatile QqBindCommand binding;
+    private QqBindCommand.Handler bindingHandler;
+    private boolean watchCommands;
+    private Object lastDispatcher;
     private final Map<UUID, Object> sessions = new HashMap<>();
     private final Set<String> reported = new HashSet<>();
     private int ticks;
@@ -40,6 +49,8 @@ final class NativeAccess implements WhitelistHttp.Backend {
         list = api.call("MinecraftServer.getPlayerList", server);
         roster = new NativeRoster(server, list, api, managed);
         commands = new NativeCommands(api, server);
+        legacyCommand = "1.12.2".equals(api.required("bridge.mc"));
+        suppliedTree = !legacyCommand && !api.has("Commands.getDispatcher");
     }
 
     void startWatching() throws IOException { roster.startWatching(); }
@@ -55,6 +66,72 @@ final class NativeAccess implements WhitelistHttp.Backend {
     public boolean supportsWhitelistRelease() { return roster.canClaim(); }
     public boolean supportsCommands() { return commands.supported(); }
     public boolean supportsUuidKick() { return supportsCommands() && api.available("ServerPlayer.getGameProfile"); }
+    public boolean supportsBindingCommand() {
+        QqBindCommand current = binding;
+        return current != null && (!suppliedTree || current == BridgeHooks.suppliedCommand());
+    }
+
+    void registerBinding(QqBindCommand.Handler handler) {
+        try {
+            if (!messaging() || !api.available("MinecraftServer.isSameThread")
+                    || !api.available("ServerPlayer.getUUID") || !api.available("PlayerList.getPlayer")
+                    || !api.available("ServerGamePacketListenerImpl.player")) return;
+            if (legacyCommand) {
+                for (String key : new String[]{"Commands.commandMap", "LegacyHandler.register",
+                        "LegacyCommand.execute", "LegacyCommand.getName", "LegacyCommand.getAliases",
+                        "LegacyCommand.getUsage", "LegacyCommand.getTabCompletions",
+                        "LegacyCommand.checkPermission", "LegacyCommand.isUsernameIndex"}) {
+                    if (!api.available(key)) return;
+                }
+            } else if (!api.available("CommandSourceStack.getServer")
+                    || !api.available("CommandSourceStack.getEntity") || !api.available("Commands.sendCommands")
+                    || (!api.available("CommandSourceStack.withSource")
+                        && (!api.available("ServerGamePacketListenerImpl.handleChat")
+                            || !api.available("CommandSourceStack.withSuppressedOutput")
+                            || !api.available("Commands.performCommand")))) {
+                return;
+            }
+            bindingHandler = handler;
+            updateBinding();
+            watchCommands = binding != null;
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError failure) {
+            binding = null;
+            LOG.warning("PixelTail /qqbind unavailable: " + BridgeHooks.reason(failure));
+        }
+    }
+
+    private void updateBinding() throws ReflectiveOperationException {
+        Object manager = api.call("MinecraftServer.getCommands", server);
+        QqBindCommand supplied = suppliedTree ? BridgeHooks.suppliedCommand() : null;
+        Object dispatcher = suppliedTree ? (supplied == null ? null : supplied.dispatcher)
+                : legacyCommand ? manager : api.call("Commands.getDispatcher", manager);
+        if (dispatcher == lastDispatcher) {
+            if (binding != null && !binding.current()) binding = null;
+            return;
+        }
+        lastDispatcher = dispatcher;
+        binding = null;
+        if (dispatcher == null) return;
+        QqBindCommand installed = suppliedTree ? supplied
+                : legacyCommand ? QqBindCommand.legacy(api, server, dispatcher, bindingHandler)
+                : QqBindCommand.register(dispatcher, bindingHandler);
+        if (installed == null || !installed.current()) {
+            if (reported.add("qqbind")) LOG.warning("PixelTail /qqbind name already in use.");
+            return;
+        }
+        binding = installed;
+        // Login sends the native tree automatically. A post-reload insertion
+        // must also reach players who were already online before this tick.
+        if (!legacyCommand && !suppliedTree) {
+            for (Object player : players()) {
+                try {
+                    if (live(player) != null) api.call("Commands.sendCommands", manager, player);
+                } catch (RuntimeException | LinkageError unavailable) {
+                    if (reported.add("commandSync")) LOG.warning("PixelTail command tree refresh unavailable.");
+                }
+            }
+        }
+    }
 
     private void warnOnce(String label, RuntimeException failure) {
         if (reported.add(label)) LOG.warning("PixelTail " + label + " unavailable: " + BridgeHooks.reason(failure));
@@ -168,6 +245,14 @@ final class NativeAccess implements WhitelistHttp.Backend {
     }
 
     void tick() {
+        if (watchCommands && (ticks % 20 == 0 || (suppliedTree && binding != BridgeHooks.suppliedCommand()))) {
+            try {
+                updateBinding();
+            } catch (ReflectiveOperationException | RuntimeException | LinkageError failure) {
+                binding = null;
+                if (reported.add("qqbind")) LOG.warning("PixelTail command tree unavailable: " + BridgeHooks.reason(failure));
+            }
+        }
         if (++ticks % 20 == 0) {
             try {
                 roster.checkOwnership();
@@ -235,6 +320,111 @@ final class NativeAccess implements WhitelistHttp.Backend {
         return roster.checkClaim(id, name, owner);
     }
 
+    @Override
+    public Object bindingPlayer(UUID id, String name) {
+        if (id == null || name == null || !Boolean.TRUE.equals(api.call("MinecraftServer.isSameThread", server))) {
+            return null;
+        }
+        Object player = api.call("PlayerList.getPlayer", list, id);
+        if (live(player) == null || !id.equals(api.call("ServerPlayer.getUUID", player))) return null;
+        Object profile = profile(player);
+        return id.equals(uuid(profile)) && name.equals(name(profile)) ? player : null;
+    }
+
+    @Override
+    public boolean bindingExempt(ClaimTarget target) {
+        // An uncertain or replaced session/entry must never be penalized. Check
+        // the native operator decision AND the current operator list by UUID.
+        try {
+            if (target == null || target.player() == null || target.entry() == null
+                    || !Boolean.TRUE.equals(api.call("MinecraftServer.isSameThread", server))) return true;
+            Object profile = profile(target.player());
+            UUID id = uuid(profile);
+            String name = name(profile);
+            if (bindingPlayer(id, name) != target.player() || roster.entry(id, name) != target.entry()) return true;
+            Object key = roster.key(id, name);
+            if (!Boolean.FALSE.equals(api.call("PlayerList.isOp", list, key))) return true;
+            Object operators = api.call("PlayerList.getOps", list);
+            return operators == null || api.call("StoredUserList.get", operators, key) != null;
+        } catch (RuntimeException | LinkageError unknown) {
+            return true;
+        }
+    }
+
+    private boolean directLegacyRequest(Object source) {
+        // Before withSource existed, require the native player's public packet
+        // entry on this synchronous command call. No packet or chat interception.
+        if (api.available("CommandSourceStack.withSuppressedOutput")
+                && api.call("CommandSourceStack.withSuppressedOutput", source) == source) return false;
+        String owner = api.required("class.ServerGamePacketListenerImpl");
+        String entry = api.required("ServerGamePacketListenerImpl.handleChat");
+        String commandsClass = api.required("class.Commands");
+        String perform = api.required("Commands.performCommand");
+        int dispatches = 0;
+        for (StackTraceElement frame : Thread.currentThread().getStackTrace()) {
+            if (commandsClass.equals(frame.getClassName()) && perform.equals(frame.getMethodName())) dispatches++;
+            if (owner.equals(frame.getClassName()) && entry.equals(frame.getMethodName())) return dispatches == 1;
+        }
+        return false;
+    }
+
+    private Object directPlayer(Object source) {
+        if (legacyCommand) return api.type("ServerPlayer").isInstance(source) ? source : null;
+        if (!api.type("CommandSourceStack").isInstance(source)
+                || api.call("CommandSourceStack.getServer", source) != server) return null;
+        Object player = api.call("CommandSourceStack.getEntity", source);
+        if (!api.type("ServerPlayer").isInstance(player)) return null;
+        if (api.available("CommandSourceStack.withSource")) {
+            Object actual = api.available("ServerPlayer.commandSource")
+                    ? api.call("ServerPlayer.commandSource", player) : player;
+            // withSource returns this only if the command sender already is
+            // this player. A redirected entity alone is never sufficient.
+            if (actual == null || api.call("CommandSourceStack.withSource", source, actual) != source) return null;
+        } else if (!directLegacyRequest(source)) {
+            return null;
+        }
+        return player;
+    }
+
+    interface BindingRequest {
+        void request(UUID id, String name, Object player, String action, Consumer<String> reply);
+    }
+
+    boolean requestBinding(QqBindCommand registration, Object source, String action,
+                           BindingRequest request, Executor gameThread) {
+        if (registration == null || registration != binding || !supportsBindingCommand()
+                || !Boolean.TRUE.equals(api.call("MinecraftServer.isSameThread", server))) return false;
+        if (!suppliedTree) {
+            Object manager = api.call("MinecraftServer.getCommands", server);
+            Object tree = legacyCommand ? manager : api.call("Commands.getDispatcher", manager);
+            if (tree != registration.dispatcher) return false;
+        }
+        Object player = directPlayer(source);
+        if (player == null) return false;
+        Object profile = profile(player);
+        UUID id = uuid(profile);
+        String name = name(profile);
+        Object connection = live(player);
+        if (connection == null || bindingPlayer(id, name) != player) return false;
+        request.request(id, name, player, action, message -> {
+            if (message == null || message.isEmpty() || message.length() > 2048) return;
+            try {
+                gameThread.execute(() -> {
+                    try {
+                        if (bindingPlayer(id, name) == player && live(player) == connection) {
+                            tell(player, message);
+                        }
+                    } catch (IOException | RuntimeException | LinkageError unavailable) {
+                        // No broadcast, log echo or delivery to another login.
+                    }
+                });
+            } catch (RejectedExecutionException stopping) {
+                // The bridge is stopping or its bounded queue is full.
+            }
+        });
+        return true;
+    }
+
     public ClaimTarget claimTarget(UUID id, String name) throws IOException {
         if (!whitelistEnabled()) return null;
         Object player = api.call("PlayerList.getPlayer", list, id);
@@ -269,6 +459,10 @@ final class NativeAccess implements WhitelistHttp.Backend {
         Object player = target.player();
         Object profile = profile(player);
         if (!same(target, claimTarget(uuid(profile), name(profile)))) throw new IOException("Session changed.");
+        tell(player, message);
+    }
+
+    private void tell(Object player, String message) throws IOException {
         if (api.available("ServerPlayer.getChatVisibility") && api.available("ChatVisibility.HIDDEN")
                 && api.call("ServerPlayer.getChatVisibility", player) == api.call("ChatVisibility.HIDDEN", null)) {
             throw new IOException("System messages disabled.");

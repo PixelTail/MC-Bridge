@@ -213,17 +213,35 @@ final class NativeList {
         return call(get, list, profile);
     }
 
+    Entry currentEntry(Object raw) throws IOException {
+        Object user = call(getUser, raw);
+        UUID uuid = (UUID) call(id, user);
+        String value = (String) call(name, user);
+        if (uuid == null || value == null || current(user) != raw) {
+            throw new IOException("Replaced or invalid whitelist entry");
+        }
+        return new Entry(uuid, value, raw, user);
+    }
+
+    /** Use the same native OP check as CraftPlayer without crossing a Folia region. */
+    boolean operator(Entry entry, String version) throws ReflectiveOperationException {
+        Class<?> type = players.getClass();
+        if (!"net.minecraft.server.dedicated.DedicatedPlayerList".equals(type.getName())) return true;
+        Class<?> profile = entry.profile.getClass();
+        boolean mapped = "1.19.4".equals(version) || "1.20.1".equals(version);
+        if (mapped && !"com.mojang.authlib.GameProfile".equals(profile.getName())) return true;
+        Method check = method(type, new String[]{mapped ? "f" : "isOp"}, profile);
+        return check.getReturnType() != boolean.class || !Boolean.FALSE.equals(check.invoke(players, entry.profile));
+    }
+
     Map<UUID, Entry> live() throws IOException {
         if (call(getList, players) != list) throw new IOException("Replaced whitelist");
         Map<UUID, Entry> entries = new LinkedHashMap<>();
         for (Object raw : (Collection<?>) call(getEntries, list)) {
-            Object user = call(getUser, raw);
-            UUID uuid = (UUID) call(id, user);
-            String value = (String) call(name, user);
-            if (uuid == null || value == null || entries.containsKey(uuid) || current(user) != raw) {
+            Entry entry = currentEntry(raw);
+            if (entries.put(entry.id, entry) != null) {
                 throw new IOException("Incomplete native whitelist");
             }
-            entries.put(uuid, new Entry(uuid, value, raw, user));
         }
         return entries;
     }

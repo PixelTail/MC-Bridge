@@ -51,6 +51,7 @@ import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
 
@@ -190,6 +191,14 @@ public final class WhitelistHttp implements AutoCloseable {
         default boolean supportsCommands() { return true; }
         default boolean supportsWhitelistApply() { return true; }
         default boolean supportsPlayerStats() { return true; }
+        default boolean supportsBindingCommand() { return false; }
+        default boolean bindingExempt(ClaimTarget target) { return true; }
+
+        /** Current login identity, including players outside the manual whitelist. */
+        default Object bindingPlayer(UUID id, String name) throws IOException {
+            ClaimTarget target = claimTarget(id, name);
+            return target == null ? null : target.player();
+        }
 
         default boolean supportsWhitelistEnable() {
             return false;
@@ -413,6 +422,11 @@ public final class WhitelistHttp implements AutoCloseable {
 
     public String boundAddress() {
         return serverSocket.getInetAddress().getHostAddress() + ":" + serverSocket.getLocalPort();
+    }
+
+    /** The loader owns the reply's player-thread handoff and final session check. */
+    public void requestBinding(UUID id, String name, Object player, String action, Consumer<String> reply) {
+        claims.requests.request(id, name, player, action, reply, gameThread, wsClients);
     }
 
     private void maintain() {
@@ -747,6 +761,7 @@ public final class WhitelistHttp implements AutoCloseable {
         String reqId = req.has("req_id") && req.get("req_id").isJsonPrimitive()
                 ? req.get("req_id").getAsString()
                 : "";
+        if (WhitelistClaims.containsCode(reqId)) reqId = "";
         String method = req.has("method") && req.get("method").isJsonPrimitive()
                 ? req.get("method").getAsString()
                 : "";
@@ -815,7 +830,7 @@ public final class WhitelistHttp implements AutoCloseable {
                 }
                 default: {
                     if (WhitelistClaims.handles(method)) {
-                        for (String secret : Arrays.asList("owner_token", "code", "ticket", "group_hint")) {
+                        for (String secret : Arrays.asList("owner_token", "code", "ticket", "group_hint", "guard", "request_id")) {
                             JsonElement value = params.get(secret);
                             if (value != null && value.isJsonPrimitive() && reqId.equals(value.getAsString())) {
                                 reqId = "";
@@ -825,7 +840,8 @@ public final class WhitelistHttp implements AutoCloseable {
                     } else {
                         response = new JsonObject();
                         response.addProperty("ok", false);
-                        response.addProperty("error", "Unsupported RPC method: " + method);
+                        response.addProperty("error", WhitelistClaims.containsCode(method)
+                                ? "Unsupported RPC method." : "Unsupported RPC method: " + method);
                     }
                     break;
                 }
@@ -852,6 +868,23 @@ public final class WhitelistHttp implements AutoCloseable {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(6);
         BooleanSupplier active = () -> !closed && !telemetry.ending() && client.canReceive()
                 && deadline - System.nanoTime() > 0;
+        if (method.startsWith("whitelist.bind_")) {
+            CompletableFuture<JsonObject> receipt = new CompletableFuture<>();
+            gameTasks.add(receipt);
+            try {
+                onGameThread(() -> {
+                    claims.binding.start(method, params, client, () -> !receipt.isDone() && active.getAsBoolean(),
+                            lease -> leaseIsCurrent(lease, true, client, true), gameThread, receipt);
+                    return null;
+                }, deadline);
+                return receipt.get(remaining(deadline), TimeUnit.NANOSECONDS);
+            } catch (InterruptedException | TimeoutException | ExecutionException | RuntimeException failure) {
+                return claims.binding.failed(params, "unknown");
+            } finally {
+                receipt.cancel(false);
+                gameTasks.remove(receipt);
+            }
+        }
         try (WhitelistClaims.PromptDelivery delivery = "whitelist.prompt".equals(method)
                 ? claims.new PromptDelivery(params.get("ticket").getAsString(), active, deadline) : null) {
             JsonObject response = onGameThread(() -> claims.run(method, params, client, active,

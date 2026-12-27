@@ -52,6 +52,7 @@ final class BukkitBridge implements WhitelistHttp.Backend {
     private final ThreadLocal<Edit> editing = new ThreadLocal<>();
     private volatile boolean stopped;
     private volatile boolean enabled;
+    private volatile BindingCommand binding;
     private boolean editInProgress;
     private ReloadProof pendingReload;
 
@@ -101,6 +102,61 @@ final class BukkitBridge implements WhitelistHttp.Backend {
     @Override public boolean supportsWhitelistRelease() { return list != null; }
     @Override public boolean supportsUuidKick() { return !threads.folia; }
 
+    void installBinding() {
+        binding = BindingCommand.install(plugin, this, threads);
+    }
+
+    void startBinding(WhitelistHttp bridge) {
+        if (binding != null) binding.start(bridge);
+    }
+
+    @Override public boolean supportsBindingCommand() {
+        try { return !stopped && binding != null && binding.available(); }
+        catch (RuntimeException | LinkageError unavailable) { return false; }
+    }
+
+    /** Global scheduler: identity only. Status/help do not require a manual entry. */
+    @Override public Object bindingPlayer(UUID id, String name) {
+        if (stopped || id == null || name == null) return null;
+        Roster.Online online = roster.current(id);
+        return online != null && name.equals(online.name) ? online.player : null;
+    }
+
+    /** This check runs on the player's own scheduler, including for asynchronous replies. */
+    boolean ownsLogin(Player player, UUID id, String name) {
+        if (stopped || !threads.ownsPlayer(player)) return false;
+        if (!player.isOnline() || !id.equals(player.getUniqueId()) || !name.equals(player.getName())) return false;
+        // Only Folia schedules periodic entity samples. Never expire a normal
+        // Bukkit session simply because it has not been polled recently.
+        if (!threads.folia) return server.getPlayer(id) == player;
+        Roster.Online online = roster.cached(id);
+        return online != null && online.player == player && name.equals(online.name);
+    }
+
+    void bindingReply(Player player, UUID id, String name, String text) {
+        if (stopped || text == null) return;
+        threads.entity(player, () -> {
+            if (supportsBindingCommand() && ownsLogin(player, id, name)) player.sendMessage(text);
+        }, () -> {});
+    }
+
+    @Override public boolean bindingExempt(ClaimTarget target) {
+        try {
+            if (stopped || list == null || target == null || target.entry() == null
+                    || !(target.player() instanceof Player) || !threads.ownsGlobalState()
+                    || !supportsBindingCommand() || !whitelistEnabled()) return true;
+            NativeList.Entry entry = list.currentEntry(target.entry());
+            if (bindingPlayer(entry.id, entry.name) != target.player()) return true;
+            // On Folia the OP predicate belongs to the global player list.
+            // Player.isOp() itself can dereference an entity owned by a different region.
+            if (threads.folia) return list.operator(entry, version);
+            Player player = (Player) target.player();
+            return !ownsLogin(player, entry.id, entry.name) || player.isOp();
+        } catch (IOException | ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
+            return true;
+        }
+    }
+
     @Override public boolean enableWhitelist() throws IOException {
         if (gate == null || stopped) return false;
         verified(false);
@@ -113,6 +169,7 @@ final class BukkitBridge implements WhitelistHttp.Backend {
         if (kick != null) kick.event(player, cancelled);
     }
     void leave(Player player) {
+        if (binding != null) binding.leave(player);
         KickEvidence kick = kicks.get(player.getUniqueId());
         if (kick != null) kick.quit(player);
         roster.leave(player);
@@ -120,6 +177,7 @@ final class BukkitBridge implements WhitelistHttp.Backend {
 
     void pulse(boolean sample) {
         if (stopped) return;
+        if (sample && binding != null) binding.expire();
         enabled = server.hasWhitelist();
         if (!enabled) manual.clear();
         long now = System.nanoTime();
@@ -153,6 +211,7 @@ final class BukkitBridge implements WhitelistHttp.Backend {
     void close() {
         finishReload();
         stopped = true;
+        if (binding != null) binding.close();
         kicks.values().forEach(KickEvidence::reject);
         manual.clear();
         roster.close();
@@ -348,12 +407,14 @@ final class BukkitBridge implements WhitelistHttp.Backend {
     }
 
     @Override public CompletionStage<JsonObject> applyAsync(WhitelistHttp.Change change, BooleanSupplier active) {
+        UUID id = change.uuid();
+        Roster.Online prior = change.present() ? null : roster.current(id);
         Removal removal = new Removal();
         JsonObject result = applyNative(change, removal);
         if (!removal.saved) return CompletableFuture.completedFuture(result);
-        UUID id = change.uuid();
         Roster.Online session = roster.current(id);
-        if (session == null || !active.getAsBoolean() || !whitelistEnabled()) {
+        if (prior == null || session == null || prior.player != session.player
+                || !prior.name.equals(session.name) || !active.getAsBoolean() || !whitelistEnabled()) {
             return CompletableFuture.completedFuture(result);
         }
         long epoch = nativeEpoch.get();
@@ -470,7 +531,7 @@ final class BukkitBridge implements WhitelistHttp.Backend {
     }
 
     @Override public JsonObject executeCommand(String command, String actor) {
-        boolean ok = false, blocked = stopped;
+        boolean ok = false, blocked = stopped || BindingInput.reserved(command);
         String output = "";
         String lower = command.toLowerCase(Locale.ROOT);
         if (!blocked && lower.startsWith("kick ")) {

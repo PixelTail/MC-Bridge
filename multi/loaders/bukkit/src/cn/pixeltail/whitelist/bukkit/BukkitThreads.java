@@ -14,7 +14,7 @@ final class BukkitThreads implements Executor {
     private final Plugin plugin;
     final boolean folia;
     private final Object global;
-    private final Method run, repeat, cancel, scheduler, playerRun, globalThread;
+    private final Method run, repeat, cancel, scheduler, playerRun, globalThread, playerThread;
 
     BukkitThreads(Plugin plugin) throws ReflectiveOperationException {
         this.plugin = plugin;
@@ -36,11 +36,12 @@ final class BukkitThreads implements Executor {
             cancel = g.getMethod("cancelTasks", Plugin.class);
             scheduler = Entity.class.getMethod("getScheduler");
             playerRun = e.getMethod("execute", Plugin.class, Runnable.class, Runnable.class, long.class);
+            playerThread = Server.class.getMethod("isOwnedByCurrentRegion", Entity.class);
             Class<?> regionalServer = Class.forName("io.papermc.paper.threadedregions.RegionizedServer", false, loader);
             globalThread = Roster.optional(regionalServer, "isGlobalTickThread");
         } else {
             global = null;
-            run = repeat = cancel = scheduler = playerRun = globalThread = null;
+            run = repeat = cancel = scheduler = playerRun = globalThread = playerThread = null;
         }
     }
 
@@ -48,6 +49,12 @@ final class BukkitThreads implements Executor {
         if (!folia) return plugin.getServer().isPrimaryThread();
         try { return globalThread != null && Boolean.TRUE.equals(globalThread.invoke(null)); }
         catch (ReflectiveOperationException | RuntimeException unavailable) { return false; }
+    }
+
+    boolean ownsPlayer(Player player) {
+        if (!folia) return plugin.getServer().isPrimaryThread();
+        try { return Boolean.TRUE.equals(playerThread.invoke(plugin.getServer(), player)); }
+        catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) { return false; }
     }
 
     @Override public void execute(Runnable job) {
@@ -69,7 +76,12 @@ final class BukkitThreads implements Executor {
 
     void entity(Player player, Runnable job, Runnable retired) {
         if (!plugin.isEnabled()) { retired.run(); return; }
-        if (!folia) { job.run(); return; }
+        if (!folia) {
+            if (plugin.getServer().isPrimaryThread()) job.run();
+            else try { execute(job); }
+            catch (RuntimeException | LinkageError unavailable) { retired.run(); }
+            return;
+        }
         try {
             Object owned = scheduler.invoke(player);
             if (!Boolean.TRUE.equals(playerRun.invoke(owned, plugin, job, retired, 1L))) retired.run();

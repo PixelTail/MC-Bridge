@@ -33,7 +33,10 @@ _NEOFORGE = {"1.21.1", "1.21.11", "26.1.2", "26.2", "26.3", "26.4.1"}
 def _sources(mc: str, loader: str) -> list[Path]:
     files = [_ROOT / "common/BridgeEvents.java"]
     if loader == "neoforge" and mc in _NEOFORGE:
-        return [*files, _ROOT / "neoforge/NeoForgeMod.java"]
+        files.append(_ROOT / "neoforge/NeoForgeMod.java")
+        if mc == "26.4.1":
+            files.append(_ROOT / "neoforge/NeoForgeCommands.java")
+        return files
     if loader != "forge" or mc not in _FORGE:
         raise ValueError(f"Unsupported Forge-family target: {loader} {mc}")
     if mc == "1.12.2":

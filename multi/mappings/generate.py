@@ -114,7 +114,7 @@ def _match(classes, root, raw_types, readable, signature):
     key, paren, tail = signature.partition("(")
     if paren:
         args = tail[:-1].split(",") if tail[:-1] else []
-        if any(a not in raw_types and a not in names.PRIMITIVE for a in args):
+        if any(a.rstrip("[]") not in raw_types and a.rstrip("[]") not in names.PRIMITIVE for a in args):
             return None
         prefix = "(" + "".join(names.descriptor(a, raw_types) for a in args) + ")"
     for owner in hierarchy(classes, root):
@@ -220,7 +220,8 @@ def check_contract(data):
         "MinecraftServer.getCommands", "class.CommandSource", "CommandSource.sendSystemMessage",
         "CommandSource.acceptsSuccess", "Component.getString",
         "PlayerList.getWhiteList", "PlayerList.getPlayers", "PlayerList.getPlayer",
-        "PlayerList.isWhiteListed", "UserWhiteList.getUserList", "StoredUserList.get",
+        "PlayerList.isWhiteListed", "PlayerList.isOp", "PlayerList.getOps",
+        "UserWhiteList.getUserList", "StoredUserList.get",
         "StoredUserList.getFile", "StoredUserList.isEmpty", "StoredUserList.add",
         "StoredUserList.remove", "StoredUserList.save", "ServerPlayer.getGameProfile",
         "ServerPlayer.getUUID", "ServerPlayer.getStats", "ServerPlayer.connection",
@@ -237,12 +238,22 @@ def check_contract(data):
     # The native command collector requires explicit result evidence. A
     # String-returning dedicated-server console method is not that evidence.
     if data.get("mc") == "1.12.2":
-        required += ("Commands.executeCommand",)
+        required += ("Commands.executeCommand", "Commands.commandMap", "LegacyHandler.register",
+                     "LegacyCommand.getName", "LegacyCommand.getUsage", "LegacyCommand.getAliases",
+                     "LegacyCommand.checkPermission", "LegacyCommand.execute",
+                     "LegacyCommand.getTabCompletions", "LegacyCommand.isUsernameIndex")
     else:
         required += ("MinecraftServer.createCommandSourceStack", "CommandSourceStack.withCallback",
-                     "CommandSource.acceptsFailure", "CommandSource.shouldInformAdmins")
+                     "CommandSource.acceptsFailure", "CommandSource.shouldInformAdmins",
+                     "CommandSourceStack.getServer", "CommandSourceStack.getEntity", "Commands.sendCommands")
+        version = game_version(data.get("mc", "0.0"))
+        if version < (26, 4):
+            required += ("Commands.getDispatcher",)
+        if version >= (1, 21, 11):
+            required += ("ServerPlayer.commandSource",)
         alternatives += (("Commands.performPrefixedCommand", "Commands.performCommand"),)
         if "CommandSourceStack.withSource" not in data:
+            required += ("ServerGamePacketListenerImpl.handleChat", "CommandSourceStack.withSuppressedOutput")
             required += tuple("CommandSourceStack." + key for key in (
                 "getPosition", "getRotation", "getLevel", "getTextName", "getDisplayName",
                 "getEntity", "hasPermission",

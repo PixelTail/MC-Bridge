@@ -23,6 +23,7 @@ public final class BridgeHooks implements Executor {
     private static final Path MANAGED = Paths.get("config", "pixeltail-managed.json");
     private static final Path ACTIVITY = Paths.get("config", "pixeltail-telemetry");
     private static volatile BridgeHooks live;
+    private static volatile QqBindCommand suppliedCommand;
 
     private final ArrayBlockingQueue<Runnable> pending = new ArrayBlockingQueue<>(128);
     private final Object server;
@@ -44,6 +45,7 @@ public final class BridgeHooks implements Executor {
         backend = new NativeAccess(server, names, managed);
         managed.loadAndMigrate(backend.file());
         backend.startWatching();
+        backend.registerBinding(BridgeHooks::binding);
         telemetry = new BridgeTelemetry(ACTIVITY, backend.statsDirectory());
         backend.telemetry = telemetry;
         try {
@@ -61,14 +63,48 @@ public final class BridgeHooks implements Executor {
         LOG.info("PixelTail bridge v2 is listening for " + backend.loader() + " " + backend.version() + ".");
     }
 
-    private static synchronized void start(Object server) {
-        if (live != null || server == null || !Files.isRegularFile(CONFIG)) return;
+    private static Properties settings() throws IOException {
+        if (!Files.isRegularFile(CONFIG)) return null;
         Properties settings = new Properties();
         try (Reader reader = Files.newBufferedReader(CONFIG, StandardCharsets.UTF_8)) {
             settings.load(reader);
-            if (Boolean.parseBoolean(settings.getProperty("enabled", "false").trim())) {
-                live = new BridgeHooks(server, settings);
-            }
+            return Boolean.parseBoolean(settings.getProperty("enabled", "false").trim()) ? settings : null;
+        }
+    }
+
+    /** 26.4+ builds its immutable command trees inside this loader callback, before started. */
+    public static synchronized void registerCommands(Object dispatcher) {
+        if (dispatcher == null || (suppliedCommand != null && suppliedCommand.dispatcher == dispatcher)) return;
+        suppliedCommand = null;
+        try {
+            if (live == null && settings() == null) return;
+            suppliedCommand = QqBindCommand.register(dispatcher, BridgeHooks::binding);
+            if (suppliedCommand == null) LOG.warning("PixelTail /qqbind name already in use.");
+        } catch (ReflectiveOperationException | IOException | RuntimeException | LinkageError failure) {
+            LOG.warning("PixelTail /qqbind registration unavailable: " + reason(failure));
+        }
+    }
+
+    static QqBindCommand suppliedCommand() {
+        return suppliedCommand;
+    }
+
+    static boolean binding(QqBindCommand command, Object source, String action) {
+        BridgeHooks current = live;
+        if (current == null || current.closed || current.stopping || current.crashed) return false;
+        try {
+            return current.backend.requestBinding(command, source, action, current.bridge::requestBinding, current);
+        } catch (RuntimeException | LinkageError failure) {
+            // Never log command text, profile, reply payload or private credentials.
+            return false;
+        }
+    }
+
+    private static synchronized void start(Object server) {
+        if (live != null || server == null) return;
+        try {
+            Properties settings = settings();
+            if (settings != null) live = new BridgeHooks(server, settings);
         } catch (IOException | RuntimeException | LinkageError failure) {
             LOG.warning("PixelTail bridge could not start: " + reason(failure));
         }
@@ -156,6 +192,7 @@ public final class BridgeHooks implements Executor {
         if (closed) return;
         closed = true;
         live = null;
+        suppliedCommand = null;
         try {
             if (!stopping && !crashed && backend.crashEvidence()) {
                 telemetry.crash();

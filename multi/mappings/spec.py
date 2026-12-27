@@ -15,6 +15,7 @@ CLASS_NAMES = {
     "NameAndId": ("server.players.NameAndId",),
     "ServerPlayer": ("server.level.ServerPlayer",),
     "ServerGamePacketListenerImpl": ("server.network.ServerGamePacketListenerImpl",),
+    "ChatPacket": ("network.protocol.game.ServerboundChatPacket",),
     "Connection": ("network.Connection",),
     "Component": ("network.chat.Component",),
     "TextComponent": ("network.chat.TextComponent",),
@@ -74,6 +75,8 @@ LOOKUPS = {
         "isUsingWhitelist": "isUsingWhitelist()",
         "setUsingWhiteList": "setUsingWhiteList(boolean) setUsingWhitelist(boolean)",
         "isWhiteListed": "isWhiteListed(NameAndId) isWhiteListed(GameProfile)",
+        "isOp": "isOp(NameAndId) isOp(GameProfile)",
+        "getOps": "getOps()",
     },
     "UserWhiteList": {"getUserList": "getUserList()"},
     "StoredUserList": {
@@ -89,6 +92,7 @@ LOOKUPS = {
     },
     "StoredUserEntry": {"getUser": "getUser()"},
     "ServerPlayer": {
+        "commandSource": "commandSource()",
         "getGameProfile": "getGameProfile()",
         "nameAndId": "nameAndId()",
         "getUUID": "getUUID()",
@@ -102,6 +106,7 @@ LOOKUPS = {
         "latency": "latency ping",
     },
     "ServerGamePacketListenerImpl": {
+        "handleChat": "handleChat(ChatPacket)",
         "player": "player",
         "disconnect": "disconnect(Component)",
         "latency": "latency()",
@@ -122,11 +127,14 @@ LOOKUPS = {
     "LevelResource": {"PLAYER_STATS_DIR": "PLAYER_STATS_DIR"},
     "NameAndId": {"id": "id()", "name": "name()"},
     "Commands": {
+        "sendCommands": "sendCommands(ServerPlayer)",
         "performPrefixedCommand": "performPrefixedCommand(CommandSourceStack,String)",
         "performCommand": "performCommand(CommandSourceStack,String)",
         "getDispatcher": "getDispatcher()",
     },
     "CommandSourceStack": {
+        "getServer": "getServer()",
+        "withSuppressedOutput": "withSuppressedOutput()",
         "withSource": "withSource(CommandSource)",
         "withPermission": "withPermission(int)",
         "withCallback": "withCallback(CommandResultCallback) withCallback(ResultConsumer)",
@@ -167,6 +175,10 @@ EXTERNAL = {
 # 1.12.2 / 1.13.2 predate server_mappings. Select the equivalent public
 # declarations by their MCP names; the runtime names still come from TSRG.
 LEGACY_CLASSES = {
+    "LegacyCommand": ("command.ICommand",),
+    "LegacyHandler": ("command.CommandHandler",),
+    "BlockPos": ("util.math.BlockPos",),
+    "ChatPacket": ("network.play.client.CPacketChatMessage",),
     "CommandSource": ("command.ICommandSource", "command.ICommandSender"),
     "CommandSourceStack": ("command.CommandSource",),
     "Commands": ("command.Commands", "command.ICommandManager"),
@@ -213,6 +225,8 @@ LEGACY_LOOKUPS = {
         "saveProperties": "saveProperties()",
     },
     "PlayerList": {
+        "isOp": "canSendCommands(GameProfile)",
+        "getOps": "getOppedPlayers()",
         "isWhiteListed": "canJoin(GameProfile)",
         "getWhiteList": "getWhitelistedPlayers()",
         "getWhiteListNames": "getWhitelistedPlayerNames()",
@@ -244,6 +258,7 @@ LEGACY_LOOKUPS = {
         "latency": "ping",
     },
     "ServerGamePacketListenerImpl": {
+        "handleChat": "processChatMessage(ChatPacket)",
         "player": "player",
         "disconnect": "disconnect(Component)",
         "connection": "netManager",
@@ -258,6 +273,8 @@ LEGACY_LOOKUPS = {
         "shouldInformAdmins": "allowLogging()",
     },
     "CommandSourceStack": {
+        "getServer": "getServer()",
+        "withSuppressedOutput": "withFeedbackDisabled()",
         "withCallback": "withResultConsumer(ResultConsumer)",
         "getPosition": "getPos()",
         "getRotation": "getRotation()",
@@ -268,8 +285,21 @@ LEGACY_LOOKUPS = {
         "hasPermission": "hasPermissionLevel(int)",
     },
     "Commands": {
+        "getDispatcher": "getDispatcher()",
+        "sendCommands": "send(ServerPlayer)",
+        "commandMap": "getCommands()",
         "performCommand": "handleCommand(CommandSourceStack,String)",
         "executeCommand": "executeCommand(CommandSource,String)",
+    },
+    "LegacyHandler": {"register": "registerCommand(LegacyCommand)"},
+    "LegacyCommand": {
+        "getName": "getName()",
+        "getUsage": "getUsage(CommandSource)",
+        "getAliases": "getAliases()",
+        "execute": "execute(MinecraftServer,CommandSource,String[])",
+        "checkPermission": "checkPermission(MinecraftServer,CommandSource)",
+        "getTabCompletions": "getTabCompletions(MinecraftServer,CommandSource,String[],BlockPos)",
+        "isUsernameIndex": "isUsernameIndex(String[],int)",
     },
     "ChatVisibility": {"HIDDEN": "HIDDEN"},
     "StatType": {"get": "get(Object)"},

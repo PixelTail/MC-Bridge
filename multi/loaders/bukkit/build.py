@@ -173,7 +173,7 @@ def build():
     if args.legacy_host:
         sources.append(HERE / "legacy/LegacyExitEvidence.java")
     tag = "-1.7.10" if args.legacy_host else ""
-    archive = (args.output or HERE / "build" / ("pixeltail-whitelist-bukkit" + tag + "-0.5.0.jar")).resolve()
+    archive = (args.output or HERE / "build" / ("pixeltail-whitelist-bukkit" + tag + "-0.6.0.jar")).resolve()
     archive.parent.mkdir(exist_ok=True, parents=True)
     with TemporaryDirectory(prefix="build-", dir=archive.parent) as directory:
         work = Path(directory)
@@ -200,7 +200,8 @@ def build():
             if not name.startswith("cn/pixeltail/whitelist/") or struct.unpack(">H", data[6:8])[0] != args.release + 44:
                 raise RuntimeError("Unexpected class: " + name)
             entries[name] = legacy_class(data) if args.legacy_host else data
-        for name in ("WhitelistHttp", "BridgeTelemetry", "WhitelistClaims", "bukkit/WhitelistPlugin"):
+        for name in ("WhitelistHttp", "BridgeTelemetry", "WhitelistClaims", "bukkit/WhitelistPlugin",
+                     "bukkit/BindingCommand", "bukkit/BindingInput"):
             if "cn/pixeltail/whitelist/" + name + ".class" not in entries:
                 raise RuntimeError("Missing class: " + name)
         supplement = "cn/pixeltail/whitelist/bukkit/LegacyExitEvidence.class"
@@ -230,6 +231,11 @@ def build():
                             "cn.pixeltail.whitelist.bukkit.BukkitChecks"], check=True, cwd=isolated)
             subprocess.run([tool("java"), "-Xmx128m", "-ea", "-cp", os.pathsep.join(map(str,[tests,staged,host])),
                             "cn.pixeltail.whitelist.bukkit.LegacyExitChecks"], check=True, cwd=isolated)
+            # The 1.7.10 host deliberately exposes two getOnlinePlayers() methods
+            # with incompatible return types, which java.lang.reflect.Proxy rejects.
+            # Use the pinned API for these proxies and the host for relocated libraries.
+            subprocess.run([tool("java"), "-Xmx128m", "-ea", "-cp", os.pathsep.join(map(str,[tests,staged,api,host])),
+                            "cn.pixeltail.whitelist.bukkit.BindingHostChecks"], check=True, cwd=isolated)
         staged.replace(archive)
     print(hashlib.sha256(archive.read_bytes()).hexdigest(), archive)
 

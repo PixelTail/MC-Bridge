@@ -133,6 +133,9 @@ public final class CommandPolicy {
             return new Decision(false, "", "", "Invalid command namespace prefix.");
         }
         String bare = token.substring(token.indexOf(':') + 1);
+        if ("qqbind".equals(bare)) {
+            return new Decision(false, "", bare, "Binding commands are available only to the in-game player.");
+        }
         boolean dangerous = DANGEROUS.contains(bare);
         if (deniedRoots.contains(token) || deniedRoots.contains(bare)
                 || (dangerous && !explicitlyListed(dangerousOverrides, token, bare))) {

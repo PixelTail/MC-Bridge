@@ -53,6 +53,9 @@ final class WhitelistClaims {
         fields.put("whitelist.enable_preview", new HashSet<>(Arrays.asList("instance_id")));
         fields.put("whitelist.enable", new HashSet<>(Arrays.asList("instance_id", "review_id", "confirmed", "lease_id")));
         fields.put("whitelist.prompt", new HashSet<>(Arrays.asList("instance_id", "uuid", "name", "ticket", "code")));
+        fields.put("whitelist.bind_reply", new HashSet<>(Arrays.asList("instance_id", "uuid", "name", "request_id", "reason")));
+        fields.put("whitelist.bind_notice", new HashSet<>(Arrays.asList("instance_id", "uuid", "name", "remaining_seconds")));
+        fields.put("whitelist.bind_expire", new HashSet<>(Arrays.asList("instance_id", "uuid", "name", "entry_id", "guard", "lease_id")));
         fields.put("whitelist.convert", new HashSet<>(Arrays.asList("instance_id", "uuid", "name", "ticket", "owner_token", "lease_id")));
         fields.put("whitelist.convert_check", new HashSet<>(Arrays.asList("instance_id", "uuid", "name", "owner_token")));
         fields.put("whitelist.convert_release", new HashSet<>(Arrays.asList("instance_id", "uuid", "name", "owner_token", "lease_id")));
@@ -239,6 +242,8 @@ final class WhitelistClaims {
     }
 
     private final Backend backend;
+    final BindingRequests requests;
+    final BindingTimeout binding;
     private final BridgeTelemetry telemetry;
     private final List<String> features;
     private final Map<WsSession, Review> reviews = new ConcurrentHashMap<>();
@@ -250,8 +255,17 @@ final class WhitelistClaims {
     WhitelistClaims(Backend backend, BridgeTelemetry telemetry) {
         this.backend = backend;
         this.telemetry = telemetry;
+        requests = new BindingRequests(backend, telemetry);
+        binding = new BindingTimeout(backend, telemetry, requests);
         List<String> supported = new ArrayList<>();
         if (telemetry != null) {
+            if (backend.supportsBindingCommand()) {
+                supported.add("whitelist.bind_command");
+                if (backend.supportsWhitelistConvert() && backend.supportsWhitelistRelease()
+                        && backend.supportsWhitelistApply()) {
+                    supported.add("whitelist.bind_timeout");
+                }
+            }
             if (backend.supportsWhitelistEnable()) {
                 supported.add("whitelist.enable");
             }
@@ -270,11 +284,19 @@ final class WhitelistClaims {
     }
 
     void disconnect(WsSession client) {
+        requests.disconnect(client);
+        binding.disconnect(client);
         reviews.remove(client);
         challenges.values().removeIf(value -> value.client() == client);
     }
 
     void playerChanged(UUID id) {
+        requests.playerChanged(id);
+        binding.playerChanged(id);
+        invalidateChallenge(id);
+    }
+
+    private void invalidateChallenge(UUID id) {
         challenges.values().removeIf(value -> value.id().equals(id));
     }
 
@@ -283,6 +305,8 @@ final class WhitelistClaims {
             return;
         }
         long now = telemetry.nowNanos();
+        requests.expire(now);
+        binding.clean();
         reviews.values().removeIf(review -> now - review.expires() >= 0);
         challenges.values().removeIf(challenge -> now - challenge.expires() >= 0);
         tickets.values().removeIf(until -> now - until >= 0);
@@ -293,11 +317,26 @@ final class WhitelistClaims {
         return FIELDS.containsKey(method);
     }
 
+    static boolean containsCode(String text) { return CODE.matcher(text).find(); }
+
     private static boolean canonical(String text) {
         try {
             return UUID.fromString(text).toString().equals(text);
         } catch (IllegalArgumentException invalid) {
             return false;
+        }
+    }
+
+    private static boolean optional(String method, String field) {
+        switch (method) {
+            case "whitelist.prompt":
+                return "group_hint".equals(field) || "request_id".equals(field);
+            case "whitelist.bind_notice":
+                return "group_hint".equals(field) || "entry_id".equals(field) || "probe".equals(field);
+            case "whitelist.bind_reply":
+                return "remaining_seconds".equals(field);
+            default:
+                return false;
         }
     }
 
@@ -317,9 +356,10 @@ final class WhitelistClaims {
                     reader.beginObject();
                     while (reader.hasNext()) {
                         String field = reader.nextName();
-                        boolean hint = "whitelist.prompt".equals(method) && "group_hint".equals(field);
-                        if (!fields.add(field) || (!hint && !FIELDS.get(method).contains(field))
-                                || reader.peek() != ("confirmed".equals(field) ? JsonToken.BOOLEAN : JsonToken.STRING)) {
+                        JsonToken type = "confirmed".equals(field) || "probe".equals(field)
+                                ? JsonToken.BOOLEAN : "remaining_seconds".equals(field) ? JsonToken.NUMBER : JsonToken.STRING;
+                        if (!fields.add(field) || (!optional(method, field) && !FIELDS.get(method).contains(field))
+                                || reader.peek() != type) {
                             return false;
                         }
                         reader.skipValue();
@@ -332,9 +372,7 @@ final class WhitelistClaims {
                 }
             }
             reader.endObject();
-            // Only the prompt accepts this optional field. All required fields
-            // and every other operation retain their exact original schema.
-            fields.remove("group_hint");
+            fields.removeIf(field -> optional(method, field));
             return reader.peek() == JsonToken.END_DOCUMENT && keys.size() == 3 && fields.equals(FIELDS.get(method));
         } catch (IOException | RuntimeException malformed) {
             return false;
@@ -344,6 +382,13 @@ final class WhitelistClaims {
     String reject(String method, String text, JsonObject params, String requestId) {
         String feature;
         switch (method) {
+            case "whitelist.bind_reply":
+            case "whitelist.bind_notice":
+                feature = "whitelist.bind_command";
+                break;
+            case "whitelist.bind_expire":
+                feature = "whitelist.bind_timeout";
+                break;
             case "whitelist.enable":
             case "whitelist.enable_preview":
                 feature = "whitelist.enable";
@@ -362,6 +407,23 @@ final class WhitelistClaims {
         }
         if (!telemetry.instanceId().equals(params.get("instance_id").getAsString())) {
             return "wrong_instance";
+        }
+        if ("whitelist.prompt".equals(method)
+                && params.has("request_id") != features.contains("whitelist.bind_command")) {
+            return "invalid_request_id";
+        }
+        for (String key : Arrays.asList("entry_id", "guard", "request_id")) {
+            if (params.has(key) && !TICKET.matcher(params.get(key).getAsString()).matches()) return "invalid_request";
+        }
+        if (params.has("reason") && !BindingTimeout.validReason(params.get("reason").getAsString())) {
+            return "invalid_request";
+        }
+        if (params.has("remaining_seconds")) {
+            String remaining = params.get("remaining_seconds").getAsString();
+            if (!remaining.matches("-1|0|[1-9][0-9]{0,3}") || Integer.parseInt(remaining) > 1800
+                    || ("-1".equals(remaining) && !"whitelist.bind_notice".equals(method))) return "invalid_request";
+            if ("whitelist.bind_notice".equals(method) && !"-1".equals(remaining)
+                    && !features.contains("whitelist.bind_timeout")) return "unsupported";
         }
         for (String key : Arrays.asList("review_id", "lease_id", "uuid")) {
             if (params.has(key) && !canonical(params.get(key).getAsString())) {
@@ -430,6 +492,14 @@ final class WhitelistClaims {
             }
             UUID id = UUID.fromString(params.get("uuid").getAsString());
             String name = params.get("name").getAsString();
+            // A command conflict after startup must not silently fall back to
+            // legacy unsolicited prompts. Keep exact ownership recovery usable.
+            if (features.contains("whitelist.bind_command")
+                    && ("whitelist.prompt".equals(method) || "whitelist.convert".equals(method))
+                    && !backend.supportsBindingCommand()) {
+                playerChanged(id);
+                return failed("unavailable");
+            }
             if ("whitelist.prompt".equals(method)) {
                 return prompt(id, name, params, client, active, delivery);
             }
@@ -563,11 +633,15 @@ final class WhitelistClaims {
         if (!validTarget(target) || !active.getAsBoolean()) {
             return failed("ineligible");
         }
+        if (features.contains("whitelist.bind_command")
+                && !requests.authorize(id, name, client, params.get("request_id").getAsString(), target.player())) {
+            return failed("invalid_request_id");
+        }
         long now = telemetry.nowNanos();
         long expires = now + TimeUnit.MILLISECONDS.toNanos(CHALLENGE_MS);
         cooldowns.put(id, now + TimeUnit.SECONDS.toNanos(60));
         tickets.put(ticket, expires);
-        playerChanged(id);
+        invalidateChallenge(id);
         if (!delivery.reserve(new Challenge(client, id, name, expires,
                 new WeakReference<>(target.player()), new WeakReference<>(target.entry())))) {
             return failed("unavailable");
@@ -613,6 +687,7 @@ final class WhitelistClaims {
                     || backend.checkClaim(id, name, owner) != ClaimState.OWNED) {
                 return failed("unknown");
             }
+            binding.playerChanged(id);
             return receipt("present", id, name);
         } catch (IOException | RuntimeException uncertain) {
             return failed("unknown");

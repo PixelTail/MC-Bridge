@@ -99,6 +99,7 @@ jobs:
           PY
           echo "4241c14a7727c34feea6507ec801318a3d4a90f070e4525681079fb94ee4c593  $RUNNER_TEMP/gson.jar" | sha256sum --check
           python tests/common/protocol_test.py --gson "$RUNNER_TEMP/gson.jar"
+          python tests/common/binding_protocol_test.py --gson "$RUNNER_TEMP/gson.jar"
 
   bukkit:
     name: Bukkit plugin and legacy packaging
@@ -171,6 +172,10 @@ jobs:
           javac --release 8 -encoding UTF-8 -proc:none -cp "$cp" -d "$out" \
             "$src/PublicNames.java" "$src/NativeCommands.java" multi/mappings/tests/CommandReceiptCheck.java
           java -ea -cp "$out:$cp" cn.pixeltail.whitelist.multi.CommandReceiptCheck "$out"
+          out="$(mktemp -d)"
+          javac --release 8 -encoding UTF-8 -proc:none -cp "$cp" -d "$out" \
+            common/src/cn/pixeltail/whitelist/*.java "$src"/*.java multi/mappings/tests/BindingCommandCheck.java
+          (cd "$out" && java -ea -cp "$out:$cp" cn.pixeltail.whitelist.multi.BindingCommandCheck "$out")
       - name: Compile exact target and check archive isolation
         run: |
           python multi/build.py --regenerate --cache "$RUNNER_TEMP/game" --loader "$LOADER" --mc "$MC" --java-home "$JAVA_HOME"

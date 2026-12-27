@@ -1,7 +1,11 @@
 name: PixelTailWhitelist
-version: '0.5.0'
+version: '0.6.0'
 main: cn.pixeltail.whitelist.bukkit.WhitelistPlugin
 api-version: '1.13'
 load: POSTWORLD
 folia-supported: true
 description: Server-only bridge for verified whitelist management and player activity.
+commands:
+  qqbind:
+    description: 领取本人的 QQ 群认领码，或查看绑定状态。
+    usage: /qqbind [status|help]

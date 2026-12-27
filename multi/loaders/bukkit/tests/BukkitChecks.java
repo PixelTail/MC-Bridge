@@ -360,6 +360,7 @@ public final class BukkitChecks {
     }
 
     public static void main(String[] args) throws Exception {
+        checks += BindingChecks.run();
         layoutChecks();
         exitChecks();
         reloadChecks();

@@ -68,6 +68,7 @@ def verify(path, mc, loader, java):
         names = set(jar.namelist())
         required = {CLASS_ROOT + k + ".class" for k in (
             "WhitelistHttp", "WhitelistClaims", "BridgeTelemetry", "ManagedStore",
+            "BindingRequests", "BindingTimeout", "multi/QqBindCommand",
             "multi/BridgeHooks", "multi/NativeAccess", "multi/NativeRoster",
         )}
         if len(names) != len(jar.namelist()) or jar.testzip() or not (extra | required) <= names:
@@ -126,13 +127,17 @@ def build(cache, loader, mc, output, java_home=None, generate=False):
         classes.mkdir()
         sources = sorted((ROOT / "common/src").rglob("*.java")) + sorted((HERE / "runtime/src").rglob("*.java"))
         if loader == "fabric":
-            sources += sorted((HERE / "loaders/fabric/src").rglob("*.java"))
+            # Compile exactly the entrypoints declared for this Minecraft version.
+            descriptor = fabric_metadata(mc, RELEASE)
+            source_root = HERE / "loaders/fabric/src"
+            sources += [source_root.joinpath(*name.split(".")).with_suffix(".java")
+                        for name in descriptor["entrypoints"]["server"]]
             cp = [Path(p) for p in manifest["compile_classpath"]]
             for p in cp:
                 key = p.resolve().relative_to(manifest_file.parent).as_posix()
                 if sha(p) != manifest["sha256"].get(key):
                     raise ValueError("Fabric input mismatch: " + p.name)
-            entries["fabric.mod.json"] = (json.dumps(fabric_metadata(mc, RELEASE), indent=2) + "\n").encode()
+            entries["fabric.mod.json"] = (json.dumps(descriptor, indent=2) + "\n").encode()
         else:
             data = bootstrap.prepare(mc, loader, manifest, work, RELEASE)
             sources += data["sources"]
