@@ -229,6 +229,27 @@ public final class BukkitChecks {
         check(ExitEvidence.classify(null, null, false, true) == ExitEvidence.CLEAN, "legacy explicit stop");
         check("u".equals(ExitEvidence.runningMethod("1.19.2")) && "v".equals(ExitEvidence.runningMethod("1.20.1"))
                 && ExitEvidence.runningMethod("1.19.3") == null, "only identified public mappings");
+        String[][] cases = {
+                {"1.18.2","v1_18_R2","v","ab"}, {"1.19.2","v1_19_R1","u","ab"},
+                {"1.19.4","v1_19_R3","v","ab"}, {"1.20.1","v1_20_R1","v","ab"},
+                {"1.20.6","v1_20_R4","x","ag"}, {"1.21.1","v1_21_R1","x","ag"},
+                {"1.21.11","v1_21_R7","z","ai"},
+        };
+        for (String[] entry : cases) {
+            String craft = "org.bukkit.craftbukkit." + entry[1] + ".CraftServer";
+            String[] names = ExitEvidence.spigotMethods(entry[0], craft);
+            check(names != null && names[0].equals(entry[2]) && names[1].equals(entry[3]), "exact Spigot mapping");
+            check(ExitEvidence.spigotMethods(entry[0], "org.bukkit.craftbukkit.CraftServer") == null &&
+                    ExitEvidence.spigotMethods("1.21.9", craft) == null, "no cross-version fallback");
+        }
+        Boolean[] evidence = {null, false, true};
+        for (Boolean latch : evidence) for (Boolean running : evidence) for (Boolean stopped : evidence) {
+            boolean normal = Boolean.TRUE.equals(latch) && Boolean.FALSE.equals(running) && Boolean.TRUE.equals(stopped);
+            check(ExitEvidence.spigotState(latch, running, stopped) ==
+                    (normal ? ExitEvidence.CLEAN : ExitEvidence.UNKNOWN), "only confirmed Spigot shutdown");
+        }
+        check(ExitEvidence.classify(true,true,false,true) == ExitEvidence.CRASH &&
+                ExitEvidence.classify(true,false,true,true) == ExitEvidence.CRASH, "Paper/Folia crash markers take precedence");
     }
 
     private static void layoutChecks() throws Exception {

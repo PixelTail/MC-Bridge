@@ -23,6 +23,13 @@ enum ExitEvidence {
             if (Boolean.TRUE.equals(abnormal)) return CRASH;
             Boolean running = flag(nativeServer, "isRunning");
             Boolean stopped = flag(nativeServer, "isStopped");
+            // Only the specific Spigot releases below lack all four named
+            // signals. Paper/Folia keep their watchdog and loop evidence.
+            if (stopping == null && abnormal == null && running == null && stopped == null &&
+                    nativeServer.getClass().getName().equals("net.minecraft.server.dedicated.DedicatedServer")) {
+                String[] methods = spigotMethods(version, craft.getClass().getName());
+                if (methods != null) return spigotExit(nativeServer, methods);
+            }
             String mapped = runningMethod(version);
             if (mapped != null && running == null && stopped == null &&
                     nativeServer.getClass().getName().equals("net.minecraft.server.dedicated.DedicatedServer")) {
@@ -36,6 +43,51 @@ enum ExitEvidence {
         } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
             return UNKNOWN;
         }
+    }
+
+    static String[] spigotMethods(String version, String craftType) {
+        if (version == null) return null;
+        String revision, running, stopped;
+        switch (version) {
+            case "1.18.2":  revision = "v1_18_R2"; running = "v"; stopped = "ab"; break;
+            case "1.19.2":  revision = "v1_19_R1"; running = "u"; stopped = "ab"; break;
+            case "1.19.4":  revision = "v1_19_R3"; running = "v"; stopped = "ab"; break;
+            case "1.20.1":  revision = "v1_20_R1"; running = "v"; stopped = "ab"; break;
+            case "1.20.6":  revision = "v1_20_R4"; running = "x"; stopped = "ag"; break;
+            case "1.21.1":  revision = "v1_21_R1"; running = "x"; stopped = "ag"; break;
+            case "1.21.11": revision = "v1_21_R7"; running = "z"; stopped = "ai"; break;
+            default: return null;
+        }
+        return ("org.bukkit.craftbukkit." + revision + ".CraftServer").equals(craftType)
+                ? new String[]{running, stopped} : null;
+    }
+
+    private static Method nativeMethod(Class<?> type, String name, Class<?> result, Class<?>... args)
+            throws NoSuchMethodException {
+        Method method = type.getMethod(name, args);
+        if (!method.getDeclaringClass().getName().equals("net.minecraft.server.MinecraftServer") ||
+                method.getReturnType() != result || Modifier.isStatic(method.getModifiers()) ||
+                method.isBridge() || method.isSynthetic()) throw new NoSuchMethodException("Unverified Spigot loop method");
+        return method;
+    }
+
+    private static ExitEvidence spigotExit(Object server, String[] methods) throws ReflectiveOperationException {
+        Class<?> type = server.getClass();
+        // CommandStop and CraftServer.shutdown call a(boolean), clearing the
+        // first flag. Check that API signature only; never invoke a setter.
+        nativeMethod(type, "a", void.class, boolean.class);
+        Method latch = nativeMethod(type, "hasStopped", boolean.class);
+        if (!Modifier.isFinal(latch.getModifiers())) return UNKNOWN;
+        return spigotState((Boolean) latch.invoke(server),
+                (Boolean) nativeMethod(type, methods[0], boolean.class).invoke(server),
+                (Boolean) nativeMethod(type, methods[1], boolean.class).invoke(server));
+    }
+
+    static ExitEvidence spigotState(Boolean shutdownEntered, Boolean running, Boolean loopExited) {
+        // Both normal and exceptional paths enter stopServer. The latch
+        // alone, a running plugin unload, or a partial signal never suffice.
+        return Boolean.TRUE.equals(shutdownEntered) && Boolean.FALSE.equals(running)
+                && Boolean.TRUE.equals(loopExited) ? CLEAN : UNKNOWN;
     }
 
     static String runningMethod(String version) {

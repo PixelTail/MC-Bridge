@@ -63,7 +63,7 @@ def dependency(override, pin, cache, marker):
 
 
 def legacy_class(data):
-    """Rewrite Gson names in our own JVM CONSTANT_Utf8 records for PaperSpigot 1.7.10."""
+    """Bind the 1.7.10 host Gson namespace and its verified shutdown listener."""
     if data[:4] != b"\xca\xfe\xba\xbe" or len(data) < 16:
         raise ValueError("Not a Java class")
     count = struct.unpack_from(">H", data, 8)[0]
@@ -71,7 +71,8 @@ def legacy_class(data):
     offset, index = 10, 1
     widths = {3:4, 4:4, 5:8, 6:8, 7:2, 8:2, 9:4, 10:4, 11:4, 12:4, 15:3, 16:2,
               17:4, 18:4, 19:2, 20:2}
-    names, classes = {}, {}
+    names, classes, class_offsets = {}, {}, {}
+    methods, signatures = [], {}
     source = b"com/google/gson/"
     target = b"org/bukkit/craftbukkit/libs/" + source
     while index < count:
@@ -93,6 +94,11 @@ def legacy_class(data):
             width = widths[tag]
             if tag == 7:
                 classes[index] = struct.unpack_from(">H", data, offset)[0]
+                class_offsets[index] = len(result)
+            elif tag == 10:
+                methods.append((len(result), *struct.unpack_from(">HH", data, offset)))
+            elif tag == 12:
+                signatures[index] = struct.unpack_from(">HH", data, offset)
             result.extend(data[offset:offset+width])
             offset += width
             if tag in (5,6):
@@ -101,6 +107,30 @@ def legacy_class(data):
     this_class = struct.unpack_from(">H", data, offset + 2)[0]
     if index != count or not names[classes[this_class]].startswith(b"cn/pixeltail/whitelist/"):
         raise ValueError("Only PixelTail class files may be relocated")
+    namespace = b"cn/pixeltail/whitelist/bukkit/"
+    if names[classes[this_class]] == namespace + b"WhitelistPlugin":
+        # Keep superclass index, constructor descriptor, member descriptors,
+        # bytecodes and stack maps intact. Only the 1.7.10 entry point inherits
+        # the monitor and calls its read() instead of the ordinary classifier.
+        parent = struct.unpack_from(">H", data, offset + 4)[0]
+        if names[classes[parent]] != b"org/bukkit/plugin/java/JavaPlugin" or count >= 65535:
+            raise ValueError("Unexpected Bukkit entrypoint superclass")
+        original = namespace + b"ExitEvidence"
+        expected = (b"read", b"(Ljava/lang/Object;Ljava/lang/String;)L" + original + b";")
+        constructors, readers = [], []
+        for position, owner, signature in methods:
+            symbol = tuple(names[i] for i in signatures[signature])
+            if owner == parent:
+                constructors.append(symbol)
+            if names[classes[owner]] == original and symbol == expected:
+                readers.append(position)
+        if constructors != [(b"<init>", b"()V")] or len(readers) != 1:
+            raise ValueError("Unexpected Bukkit constructor or exit method")
+        supplement = namespace + b"LegacyExitEvidence"
+        result.extend(struct.pack(">BH", 1, len(supplement)) + supplement)
+        struct.pack_into(">H", result, 8, count + 1)
+        struct.pack_into(">H", result, class_offsets[parent], count)
+        struct.pack_into(">H", result, readers[0], parent)
     result.extend(data[offset:])
     if source in bytes(result).replace(target, b"") or source in data[offset:]:
         raise ValueError("Unexpected reference outside the constant pool")
@@ -140,6 +170,8 @@ def build():
     flags = ["-source", "8", "-target", "8"] if legacy else ["--release", str(args.release)]
     cmd = [tool("javac"), *flags, "-encoding", "UTF-8", "-proc:none"]
     sources = sorted((HERE / "src").rglob("*.java")) + sorted(args.common_source.resolve().rglob("*.java"))
+    if args.legacy_host:
+        sources.append(HERE / "legacy/LegacyExitEvidence.java")
     tag = "-1.7.10" if args.legacy_host else ""
     archive = (args.output or HERE / "build" / ("pixeltail-whitelist-bukkit" + tag + "-0.5.0.jar")).resolve()
     archive.parent.mkdir(exist_ok=True, parents=True)
@@ -153,7 +185,9 @@ def build():
             tests = work / "tests"
             tests.mkdir()
             classpath = os.pathsep.join([str(classes), libraries])
-            subprocess.run([*cmd, "-cp", classpath, "-d", tests, *sorted((HERE / "tests").glob("*.java"))], check=True)
+            checks = [path for path in sorted((HERE / "tests").glob("*.java"))
+                      if args.legacy_host or path.name != "LegacyExitChecks.java"]
+            subprocess.run([*cmd, "-cp", classpath, "-d", tests, *checks], check=True)
             subprocess.run([tool("java"), "-Xmx128m", "-ea", "-cp", str(tests) + os.pathsep + classpath,
                             "cn.pixeltail.whitelist.bukkit.BukkitChecks"], check=True, cwd=work)
         entries = {
@@ -169,6 +203,9 @@ def build():
         for name in ("WhitelistHttp", "BridgeTelemetry", "WhitelistClaims", "bukkit/WhitelistPlugin"):
             if "cn/pixeltail/whitelist/" + name + ".class" not in entries:
                 raise RuntimeError("Missing class: " + name)
+        supplement = "cn/pixeltail/whitelist/bukkit/LegacyExitEvidence.class"
+        if (supplement in entries) != args.legacy_host:
+            raise RuntimeError("Incorrect Bukkit variant")
         staged = work / "plugin.jar"
         with ZipFile(staged, "w") as jar:
             for name, data in entries.items():
@@ -176,6 +213,9 @@ def build():
                 info.create_system = 3
                 info.external_attr = 0o100644 << 16
                 jar.writestr(info, data, ZIP_DEFLATED)
+        if args.test and args.legacy_host:
+            subprocess.run([tool("java"), "-Xmx128m", "-ea", "-cp", os.pathsep.join(map(str,[tests, staged, api, gson])),
+                            "cn.pixeltail.whitelist.bukkit.LegacyExitChecks"], check=True, cwd=work)
         if args.legacy_test_jar:
             if not (args.test and args.legacy_host):
                 p.error("--legacy-test-jar requires --test --legacy-1-7-10")
@@ -188,6 +228,8 @@ def build():
             isolated.mkdir()
             subprocess.run([tool("java"), "-Xmx128m", "-ea", "-cp", os.pathsep.join(map(str,[tests,staged,host])),
                             "cn.pixeltail.whitelist.bukkit.BukkitChecks"], check=True, cwd=isolated)
+            subprocess.run([tool("java"), "-Xmx128m", "-ea", "-cp", os.pathsep.join(map(str,[tests,staged,host])),
+                            "cn.pixeltail.whitelist.bukkit.LegacyExitChecks"], check=True, cwd=isolated)
         staged.replace(archive)
     print(hashlib.sha256(archive.read_bytes()).hexdigest(), archive)
 
