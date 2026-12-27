@@ -4,7 +4,9 @@ Minecraft Java 版的服务端桥接。通过协议 2 把白名单管理、在�
 
 ## 版本与产物
 
-当前开发版本为 **0.5.0**。[构建清单](targets.yaml)列出了 17 个游戏版本、32 个服务端模组组合。清单表示构建目标。请根据 JAR 名选择完全匹配的游戏版本和加载器。每个服务端只安装一个对应的 JAR。
+当前版本为 **0.5.0**。[构建清单](targets.yaml)列出了 17 个游戏版本、32 个服务端模组组合。清单表示构建目标。请根据 JAR 名选择完全匹配的游戏版本和加载器。每个服务端只安装一个对应的 JAR。
+
+[逐版本游戏验收](SUPPORT.md)列出服务器构建号、实测的 Fabric API 和已知限制。[机器可读状态](compatibility.json)提供每个组合的验证状态、文件名和 SHA-256。构建目标与实际验证结果分别维护。
 
 | 平台 | 文件 | 位置 |
 | --- | --- | --- |
@@ -43,6 +45,10 @@ commands_enabled=false
 
 ## 从源码构建
 
+日常取包可以使用 [Build and test](https://github.com/PixelTail/MC-Bridge/actions/workflows/build.yml)。选择已成功的运行记录，在页面底部按游戏版本和加载器下载对应制品。Bukkit 系的两个包在 `bukkit` 制品里。解压后只安装匹配的 JAR。制品保留一天，过期后有运行权限的维护者可选择 `Run workflow` 再次构建。
+
+手动运行时，`scope` 可选全部组合、1.17.1 及以上、旧版或三个代表性组合。填写 `minecraft` 会在所选范围内进一步筛选一个准确的游戏版本。公共协议测试和插件服构建仍会执行。工作流只构建和验证，不自动发布版本。
+
 准备 Python 3.11+ 以及编译用的 JDK 21 或 25。26.x 用 JDK 25。旧版目标仍会按清单指定的 Java 版本编译。首次构建需要访问依赖发布方，后续可复用校验过的构建缓存。
 
 ```sh
@@ -60,7 +66,7 @@ python multi/loaders/bukkit/build.py --legacy-1-7-10
 
 ## 验证
 
-[GitHub Actions](https://github.com/PixelTail/MC-Bridge/actions/workflows/build.yml)在主分支代码变更时构建全部目标。拉取请求先检查共用协议、插件和三个代表性模组。手动运行可以按阶段或单个游戏版本筛选。构建产物只短期保留，工作流不会发布版本、启动正式服务器或接受游戏许可。
+主分支代码变更时构建全部目标。拉取请求先检查共用协议、插件和三个代表性模组。工作流不会启动正式服务器或接受游戏许可。
 
 ```sh
 python -m unittest discover -s multi/mappings
