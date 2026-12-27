@@ -4,16 +4,16 @@ Minecraft Java 版的服务端桥接。通过协议 2 把白名单管理、在�
 
 ## 版本与产物
 
-开发版本为 **0.6.0**。[构建清单](targets.yaml)列出了 17 个游戏版本、32 个服务端模组组合。清单表示构建目标。请根据 JAR 名选择完全匹配的游戏版本和加载器。每个服务端只安装一个对应的 JAR。
+当前版本为 **0.6.0**。[构建清单](targets.yaml)列出了 17 个游戏版本、32 个服务端模组组合。清单表示构建目标。请根据 JAR 名选择完全匹配的游戏版本和加载器。每个服务端只安装一个对应的 JAR。
 
 [逐版本游戏验收](SUPPORT.md)列出服务器构建号、实测的 Fabric API 和已知限制。[机器可读状态](compatibility.json)提供每个组合的验证状态、文件名和 SHA-256。构建目标与实际验证结果分别维护。请始终核对表中的版本和提交，旧版结果不自动适用于新版。
 
 | 平台 | 文件 | 位置 |
 | --- | --- | --- |
-| Fabric | `pixeltail-whitelist-fabric-<游戏版本>-0.5.0.jar`，需要该版本的 Fabric API | `mods/` |
-| Forge | `pixeltail-whitelist-forge-<游戏版本>-0.5.0.jar` | `mods/` |
-| NeoForge | `pixeltail-whitelist-neoforge-<游戏版本>-0.5.0.jar` | `mods/` |
-| Bukkit 系插件服 | `pixeltail-whitelist-bukkit-0.5.0.jar` | `plugins/` |
+| Fabric | `pixeltail-whitelist-fabric-<游戏版本>-0.6.0.jar`，需要该版本的 Fabric API | `mods/` |
+| Forge | `pixeltail-whitelist-forge-<游戏版本>-0.6.0.jar` | `mods/` |
+| NeoForge | `pixeltail-whitelist-neoforge-<游戏版本>-0.6.0.jar` | `mods/` |
+| Bukkit 系插件服 | `pixeltail-whitelist-bukkit-0.6.0.jar` | `plugins/` |
 | PaperSpigot 1.7.10 | 使用文件名含 `bukkit-1.7.10` 的专用包 | `plugins/` |
 
 插件服按实际可用的服务器 API、调度模型和版本选择能力。功能可用性以认证握手和实际游戏验证为准。Folia 的区域线程与普通服务器主线程不同。管理端必须尊重未声明或被拒绝的操作。
